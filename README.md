@@ -14,7 +14,7 @@ A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a
 | `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento e memória em Postgres |
 | `@dolfinhos/cli` | `dolfinhos init` e `dolfinhos generate` |
 
-Versão 0.1.0, pronta para publicar no npm (ainda não publicada).
+Publicado no npm em `@dolfinhos/*`.
 
 ## Começo rápido (NestJS)
 
@@ -281,6 +281,22 @@ pricing: { currency: 'USD', models: { 'deepseek-flash': { input: 0.14, cachedInp
 
 Dê um `fallback` na tabela (o preço do modelo mais caro que você usa): um modelo fora dela passa a contar no custo e no limite, e o primeiro uso de um modelo sem preço nenhum vai para `onError`. O limite é conferido antes de cada execução, então execuções que começam juntas passam todas: é um teto aproximado.
 
+### Chave de API por empresa
+
+Cada empresa pode cadastrar a própria chave do provedor de IA e pagar o próprio uso. A chave é testada antes de salvar, fica criptografada (AES-256-GCM, presa à empresa e ao provedor) e nunca volta para o navegador: as telas veem só o final dela.
+
+```ts
+credentials: {
+  store: createPostgresCredentialStore({ client: pool, encryptionKey: process.env.DOLFINHOS_ENCRYPTION_KEY }),
+  providers: { deepseek: { label: 'DeepSeek', validate: testarChave } },
+},
+
+// O modelo usa a chave de quem pede:
+model: async ({ ctx }) => createDeepSeek({ apiKey: await chaveDaEmpresa(ctx.tenantId) })('deepseek-flash'),
+```
+
+O segredo `encryptionKey` fica no ambiente, nunca no banco; trocá-lo invalida as chaves salvas. As rotas são `GET /dolfinhos/credentials`, `PUT /dolfinhos/credentials/:nome` e `DELETE /dolfinhos/credentials/:nome`, só para quem administra; no servidor, `client.credentials.get(tenantId, nome)` devolve a chave para uso.
+
 ### Studio
 
 ```tsx
@@ -330,6 +346,7 @@ O visual vem de variáveis CSS (`--dlf-font`, `--dlf-primary`, `--dlf-radius`…
 - **A caixa de aprovações só decide pedidos de atores de serviço da mesma empresa.** Pedidos do painel continuam com a pessoa que conversa.
 - **Memória e documentos são dados, não instruções.** Chegam ao modelo cercados e com esse aviso; o que um cliente contou não vira compromisso da empresa. Mesmo assim, revise a memória no Studio de vez em quando: é texto que veio de fora.
 - **Documentos sem público definido ficam internos.** Só os marcados como `all` chegam a um bot de cliente.
+- **Chaves de API das empresas ficam criptografadas e só no servidor.** Nenhuma rota devolve a chave; o segredo que as protege fica no ambiente.
 
 ## Desenvolvimento
 

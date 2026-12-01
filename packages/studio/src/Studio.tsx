@@ -3,12 +3,13 @@ import { ApprovalsInbox } from './Approvals.js';
 import { AuditLog } from './Audit.js';
 import { AutomationsEditor } from './Automations.js';
 import { BehaviorSettings } from './Behavior.js';
+import { ProviderKeys } from './Keys.js';
 import { KnowledgeBase } from './Knowledge.js';
 import { MemoryBrowser } from './Memory.js';
 import { Tabs } from './ui.js';
 import { UsageReport } from './Usage.js';
 
-export type StudioSection = 'approvals' | 'behavior' | 'automations' | 'knowledge' | 'memory' | 'usage' | 'audit';
+export type StudioSection = 'approvals' | 'behavior' | 'automations' | 'knowledge' | 'memory' | 'usage' | 'keys' | 'audit';
 
 const LABELS: Record<StudioSection, string> = {
   approvals: 'Aprovações',
@@ -17,6 +18,7 @@ const LABELS: Record<StudioSection, string> = {
   knowledge: 'Conhecimento',
   memory: 'Memória',
   usage: 'Custos',
+  keys: 'Chave de IA',
   audit: 'Auditoria',
 };
 
@@ -56,6 +58,7 @@ export function DolfinhosStudio({ sections, section, defaultSection, onSectionCh
     knowledge: () => <KnowledgeBase />,
     memory: () => <MemoryBrowser />,
     usage: () => <UsageReport />,
+    keys: () => <ProviderKeys />,
     audit: () => <AuditLog />,
   };
 

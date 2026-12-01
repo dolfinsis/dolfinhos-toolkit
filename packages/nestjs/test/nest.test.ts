@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { createInMemoryAdapter, createInMemoryAuditStore, createInMemoryFactStore, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
+import { createInMemoryAdapter, createInMemoryAuditStore, createInMemoryCredentialStore, createInMemoryFactStore, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
 import { Body, type CanActivate, Controller, Delete, Get, type ExecutionContext, Injectable, Module, Param, Patch, Post, Query, Req, SetMetadata, Sse, UnauthorizedException } from '@nestjs/common';
 import { APP_GUARD, NestFactory, Reflector } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
@@ -97,6 +97,7 @@ const options: DolfinhosModuleOptions<Ctx> = {
   audit: createInMemoryAuditStore(),
   knowledge: createInMemoryKnowledgeStore(),
   facts: createInMemoryFactStore(),
+  credentials: { store: createInMemoryCredentialStore(), providers: { deepseek: { label: 'DeepSeek', validate: async (v) => (v.endsWith('ok') ? true : 'Chave recusada pelo provedor.') } } },
   canManage: (ctx) => ctx.actor.roles.includes('ADMIN'),
   capabilitiesFile: false,
   overrides: { items_remove: { title: 'Excluir item', risk: 'high' } },
@@ -249,6 +250,20 @@ describe('administração', () => {
     expect((await del(`/dolfinhos/facts/${contact.id}`, 'bia:AGENT')).status).toBe(403);
     expect((await del(`/dolfinhos/facts/${mine.id}`, 'bia:AGENT')).status).toBe(200);
     expect((await del(`/dolfinhos/facts/${mine.id}`, 'bia:AGENT')).status).toBe(404);
+
+    const put = (path: string, body: unknown, user = 'ana:ADMIN') => fetch(base + path, { method: 'PUT', headers: { authorization: `Bearer ${user}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect((await get('/dolfinhos/credentials', 'bia:AGENT')).status).toBe(403);
+    expect((await put('/dolfinhos/credentials/deepseek', { value: 'sk-chave-ok' }, 'bia:AGENT')).status).toBe(403);
+    const bad = await put('/dolfinhos/credentials/deepseek', { value: 'sk-chave-ruim' });
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error.message).toBe('Chave recusada pelo provedor.');
+    const savedKey = await put('/dolfinhos/credentials/deepseek', { value: 'sk-chave-boa-ok' });
+    expect(await savedKey.json()).toMatchObject({ name: 'deepseek', last4: 'a-ok', updatedBy: 'ana' });
+    const listed = await (await get('/dolfinhos/credentials')).text();
+    expect(listed).toContain('"configured":true');
+    expect(listed).not.toContain('sk-chave-boa');
+    expect((await del('/dolfinhos/credentials/deepseek', 'bia:AGENT')).status).toBe(403);
+    expect((await del('/dolfinhos/credentials/deepseek')).status).toBe(200);
 
     expect((await get('/dolfinhos/usage', 'bia:AGENT')).status).toBe(403);
     expect((await get('/dolfinhos/usage?from=ontem')).status).toBe(400);

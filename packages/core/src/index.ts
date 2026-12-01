@@ -1,7 +1,7 @@
 export { defineTool, HANDOFF_PREFIX, modelInputSchema } from './tool.js';
 export type { CapabilityKind, CapabilityMeta, DolfinhosTool, RiskLevel, ScreenContext, ServerContext, ToolCallMeta, ToolDefinition } from './tool.js';
 export { createPod, handoffToolName, selectCapabilities } from './pod.js';
-export type { AgentConfig, AgentModelSettings, CapabilitySelector, Pod, PodConfig, PromptArgs } from './pod.js';
+export type { AgentConfig, AgentModelSettings, CapabilitySelector, Pod, PodConfig, PromptArgs, Resolvable } from './pod.js';
 export { drainRun, runPod } from './run.js';
 export type { ApprovalDecision, AuditEntry, CoreEvent, RunPodInput, RunResult } from './run.js';
 export { capabilityInfo, decide, decideWithTenant, DEFAULT_POLICIES, matches, stricter, toolRules } from './policy.js';
@@ -21,3 +21,5 @@ export { chunkText, createInMemoryFactStore, createInMemoryKnowledgeStore, MAX_F
 export type { Fact, FactStore, FactSubject, KnowledgeAudience, KnowledgeDoc, KnowledgeHit, KnowledgeSearch, KnowledgeStore } from './knowledge.js';
 export { knowledgeTool, memoryPrompt, rememberTool } from './memory-tools.js';
 export type { FactSubjects } from './memory-tools.js';
+export { API_KEY_PATTERN, createInMemoryCredentialStore, last4, redactSecrets } from './credentials.js';
+export type { CredentialInfo, CredentialStore } from './credentials.js';

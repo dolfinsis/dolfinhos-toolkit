@@ -1,4 +1,4 @@
-export { createDolfinhos, NO_TENANT, SettingsValidationError, SSE_HEADERS } from './client.js';
+export { createDolfinhos, CredentialValidationError, NO_TENANT, SettingsValidationError, SSE_HEADERS } from './client.js';
 export type {
   ApprovalItem,
   ChatArgs,

@@ -15,8 +15,11 @@ import {
   type DolfinhosTool,
   type MemoryAdapter,
   type PendingApprovalView,
+  API_KEY_PATTERN,
   costOf,
   priceOf,
+  type CredentialInfo,
+  type CredentialStore,
   type Fact,
   type FactStore,
   type FactSubject,
@@ -110,6 +113,26 @@ export interface DolfinhosConfig<TCtx extends object = ServerContext> {
   knowledge?: KnowledgeStore;
   /** Memória de longo prazo: fatos sobre contatos e pessoas da equipe. */
   facts?: FactStore;
+  /**
+   * Chaves de API que cada empresa cadastra (BYOK). Só os provedores listados
+   * são aceitos; `validate` testa a chave antes de salvar (`true` ou a mensagem
+   * para a pessoa).
+   */
+  credentials?: {
+    store: CredentialStore;
+    providers: Record<
+      string,
+      {
+        label: string;
+        description?: string;
+        /** O que acontece com a empresa sem chave (ex.: "usa a conta da plataforma"), mostrado na tela. */
+        whenMissing?: string;
+        validate?: (value: string) => Promise<true | string>;
+      }
+    >;
+    /** Testes de chave por empresa a cada 10 minutos (evita usar a tela para testar chaves roubadas). Padrão: 10. */
+    maxAttempts?: number;
+  };
   /** Também auditar consultas (padrão: só o que muda dados ou fala com alguém). */
   auditReads?: boolean;
   /**
@@ -239,6 +262,16 @@ export interface Dolfinhos<TCtx extends object = ServerContext> {
     get(tenantId: string | null, id: string): Promise<Fact | null>;
     remove(tenantId: string | null, id: string): Promise<void>;
   };
+  /** Chaves de API da empresa. As rotas só veem o final de cada chave; `get` é para o servidor. */
+  credentials: {
+    list(
+      tenantId: string | null,
+    ): Promise<Array<{ name: string; label: string; description?: string; whenMissing?: string; configured: boolean } & Partial<CredentialInfo>>>;
+    /** Testa e grava. Lança `CredentialValidationError` com a mensagem para a pessoa. `actor` vai para a auditoria. */
+    set(tenantId: string | null, name: string, value: unknown, updatedBy?: string, actor?: Actor): Promise<CredentialInfo>;
+    remove(tenantId: string | null, name: string, actor?: Actor): Promise<void>;
+    get(tenantId: string | null, name: string): Promise<string | null>;
+  };
   /** Uso e custo de IA da empresa num período. */
   usage: {
     summary(query: UsageQuery): Promise<UsageSummary & { currency: string | null; budget: { monthly: number } | null }>;
@@ -267,6 +300,13 @@ export const SSE_HEADERS = {
   connection: 'keep-alive',
   'x-accel-buffering': 'no',
 } as const;
+
+export class CredentialValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CredentialValidationError';
+  }
+}
 
 export class SettingsValidationError extends Error {
   constructor(message: string) {
@@ -734,6 +774,41 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     };
   }
 
+  /** Tentativas de cadastrar chave por empresa, numa janela de 10 minutos (em memória, por processo). */
+  const attempts = new Map<string, number[]>();
+  function takeAttempt(tenantId: string | null, max: number) {
+    const now = Date.now();
+    const key = settingsKey(tenantId);
+    const recent = (attempts.get(key) ?? []).filter((at) => now - at < 10 * 60_000);
+    if (recent.length >= max) return false;
+    attempts.set(key, [...recent, now]);
+    return true;
+  }
+
+  /** Troca de chave vai para a auditoria: quem, quando e o final dela, nunca o valor. */
+  async function auditCredential(tenantId: string | null, actor: Actor | undefined, name: string, kind: 'update' | 'delete', input: Record<string, string>) {
+    if (!config.audit) return;
+    await config.audit
+      .append({
+        id: crypto.randomUUID(),
+        at: new Date().toISOString(),
+        tenantId,
+        actor: actor ?? null,
+        channel: 'app',
+        sessionId: '-',
+        runId: crypto.randomUUID(),
+        agentId: 'configuracoes',
+        toolCallId: crypto.randomUUID(),
+        capability: `chave_de_api_${name}`,
+        kind,
+        risk: 'high',
+        input,
+        decision: 'auto',
+        status: 'success',
+      })
+      .catch(report);
+  }
+
   const MAX_PAYLOAD = 4000;
   const payloadText = (payload: Record<string, unknown>) => {
     const text = JSON.stringify(payload);
@@ -923,6 +998,43 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       },
       async remove(tenantId, id) {
         await config.facts?.remove(tenantId, id);
+      },
+    },
+
+    credentials: {
+      async list(tenantId) {
+        if (!config.credentials) return [];
+        const saved = new Map((await config.credentials.store.list(tenantId)).map((c) => [c.name, c]));
+        return Object.entries(config.credentials.providers).map(([name, p]) => ({
+          name,
+          label: p.label,
+          ...(p.description ? { description: p.description } : {}),
+          ...(p.whenMissing ? { whenMissing: p.whenMissing } : {}),
+          configured: saved.has(name),
+          ...(saved.get(name) ?? {}),
+        }));
+      },
+      async set(tenantId, name, value, updatedBy, actor) {
+        const provider = config.credentials && Object.hasOwn(config.credentials.providers, name) ? config.credentials.providers[name] : undefined;
+        if (!config.credentials || !provider) throw new CredentialValidationError(`Provedor desconhecido: "${name}".`);
+        const key = typeof value === 'string' ? value.trim() : '';
+        if (!API_KEY_PATTERN.test(key)) throw new CredentialValidationError('Cole a chave inteira, sem espaços nem acentos.');
+        if (!takeAttempt(tenantId, config.credentials.maxAttempts ?? 10)) {
+          throw new CredentialValidationError('Muitas tentativas de cadastrar chave em pouco tempo. Espere alguns minutos e tente de novo.');
+        }
+        const checked = provider.validate ? await provider.validate(key) : true;
+        if (checked !== true) throw new CredentialValidationError(checked);
+        const saved = await config.credentials.store.set(tenantId, name, key, updatedBy);
+        await auditCredential(tenantId, actor, name, 'update', { provedor: name, final: saved.last4 });
+        return saved;
+      },
+      async remove(tenantId, name, actor) {
+        if (!config.credentials) return;
+        await config.credentials.store.remove(tenantId, name);
+        await auditCredential(tenantId, actor, name, 'delete', { provedor: name });
+      },
+      async get(tenantId, name) {
+        return config.credentials ? config.credentials.store.get(tenantId, name) : null;
       },
     },
 

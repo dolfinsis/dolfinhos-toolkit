@@ -21,7 +21,8 @@ export interface PromptArgs<TCtx extends object> {
   screen: ScreenContext;
 }
 
-type Resolvable<T, TCtx extends object> = T | ((args: PromptArgs<TCtx>) => T | Promise<T>);
+/** Um valor fixo ou calculado por pedido (ex.: o modelo com a chave de API da empresa). */
+export type Resolvable<T, TCtx extends object> = T | ((args: PromptArgs<TCtx>) => T | Promise<T>);
 
 /** Parâmetros de geração repassados ao `streamText` do AI SDK. */
 export interface AgentModelSettings {

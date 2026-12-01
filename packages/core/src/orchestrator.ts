@@ -1,6 +1,6 @@
 import type { LanguageModel } from 'ai';
 import { z } from 'zod';
-import { createPod, type AgentConfig, type AgentModelSettings, type CapabilitySelector, type Pod, type PodConfig, type PromptArgs } from './pod.js';
+import { createPod, type AgentConfig, type AgentModelSettings, type CapabilitySelector, type Pod, type PodConfig, type PromptArgs, type Resolvable } from './pod.js';
 import { defineTool, type CapabilityKind, type DolfinhosTool, type RiskLevel, type ServerContext } from './tool.js';
 
 /**
@@ -56,7 +56,7 @@ export interface CatalogEntry {
 }
 
 export interface OrchestrationConfig {
-  workerModel: LanguageModel;
+  workerModel: Resolvable<LanguageModel, any>;
   workerSettings?: AgentModelSettings;
   /** Tipos que um plano aprovado libera. Padrão: create, update e action (exclusão e envio seguem uma a uma). */
   planCovers: CapabilityKind[];
@@ -227,10 +227,10 @@ export interface OrchestratorConfig<TCtx extends object = ServerContext> {
   name: string;
   /** Catálogo completo (ex.: descoberto da aplicação). */
   capabilities: DolfinhosTool<TCtx>[];
-  /** Modelo do orquestrador (conversa, consultas, decisão de delegar). */
-  model: LanguageModel;
+  /** Modelo do orquestrador (conversa, consultas, decisão de delegar). Pode depender do pedido (ex.: a chave da empresa). */
+  model: Resolvable<LanguageModel, TCtx>;
   /** Modelo dos especialistas criados. Padrão: o mesmo do orquestrador. */
-  workerModel?: LanguageModel;
+  workerModel?: Resolvable<LanguageModel, TCtx>;
   workerSettings?: AgentModelSettings;
   settings?: AgentModelSettings;
   /** Nome do orquestrador para o usuário. Padrão: "Assistente". */

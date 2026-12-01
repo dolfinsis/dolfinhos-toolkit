@@ -2,6 +2,7 @@ import { jsonSchema, stepCountIs, streamText, tool as aiTool, type JSONValue, ty
 import type { PendingApproval, QueuedToolCall } from './memory.js';
 import { buildWorker, DIRECTIVE, isDirective, type ApprovedPlan, type CatalogEntry, type Directive, type DynamicAgentSpec } from './orchestrator.js';
 import { handoffToolName, resolvePrompt, resolveValue, type AgentConfig, type Pod, type PromptArgs } from './pod.js';
+import { redactSecrets } from './credentials.js';
 import type { DolfinhosEvent, ModelUsage, RunErrorCode, RunUsage } from './protocol.js';
 import { capabilityInfo, decideWithTenant, DEFAULT_POLICIES, toolRules, type Actor, type PolicyDecision, type PolicyRule, type PolicyRuleData } from './policy.js';
 import { HANDOFF_PREFIX, modelInputSchema, type CapabilityKind, type DolfinhosTool, type RiskLevel, type ScreenContext, type ServerContext } from './tool.js';
@@ -817,6 +818,7 @@ function toJsonValue(value: unknown): JSONValue {
   }
 }
 
+/** Mensagem de erro para a pessoa, sem nada que pareça chave de API. */
 function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
+  return redactSecrets(error instanceof Error ? error.message : String(error));
 }

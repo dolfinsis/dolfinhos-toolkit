@@ -19,6 +19,7 @@ function fakeServer() {
     },
   ];
   const calls: Array<{ method: string; path: string; body: unknown }> = [];
+  let key: string | null = null;
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
   const fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     const u = new URL(String(url), 'http://app');
@@ -38,6 +39,12 @@ function fakeServer() {
     }
     if (path === '/capabilities') return json([{ name: 'cards_remove', title: 'Excluir negócio', description: '', kind: 'delete', risk: 'high', tags: [] }]);
     if (path === '/events') return json([{ name: 'card.created', description: 'Um negócio foi criado' }]);
+    if (path === '/credentials' && method === 'GET') return json([{ name: 'deepseek', label: 'DeepSeek', configured: !!key, ...(key ? { last4: key.slice(-4), updatedAt: '2026-12-01T19:00:00.000Z' } : {}) }]);
+    if (path === '/credentials/deepseek' && method === 'PUT') {
+      if (!String(body.value).endsWith('ok')) return json({ error: { message: 'A DeepSeek recusou esta chave.' } }, 400);
+      key = body.value;
+      return json({ name: 'deepseek', last4: key!.slice(-4) });
+    }
     return json({ error: { message: 'não encontrado' } }, 404);
   });
   return { fetch: fetch as unknown as typeof globalThis.fetch, calls, settings: () => settings };
@@ -92,6 +99,22 @@ describe('Dolfinhos Studio', () => {
     await waitFor(() => expect(server.settings().budget).toEqual({ monthly: 50 }));
     expect(server.settings().rules).toEqual([{ mode: 'deny', match: { capability: 'cards_remove', actorType: 'service' } }]);
     expect(server.settings().automations).toHaveLength(1);
+  });
+
+  it('chave de IA: testa antes de salvar, mostra o erro do provedor e depois só o final da chave', async () => {
+    const server = fakeServer();
+    renderStudio(server, { section: 'keys' });
+    const input = await screen.findByLabelText('Chave de API');
+    expect(input.getAttribute('type')).toBe('password');
+    fireEvent.change(input, { target: { value: 'sk-chave-ruim' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Testar e salvar' }));
+    expect(await screen.findByText('A DeepSeek recusou esta chave.')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Chave de API'), { target: { value: 'sk-chave-boa-ok' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Testar e salvar' }));
+    expect(await screen.findByText(/Chave testada e salva/)).toBeTruthy();
+    expect(await screen.findByText('…a-ok')).toBeTruthy();
+    expect(screen.queryByLabelText('Chave de API')).toBeNull();
+    expect(document.body.textContent).not.toContain('sk-chave-boa');
   });
 
   it('cria uma automação a partir dos eventos da aplicação', async () => {

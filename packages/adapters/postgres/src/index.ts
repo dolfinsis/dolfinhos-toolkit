@@ -4,6 +4,8 @@ export { createGovernanceTablesSQL, createPostgresAuditStore, createPostgresSett
 export type { PostgresGovernanceOptions } from './governance.js';
 export { createPostgresUsageStore, createUsageTableSQL } from './usage.js';
 export { createKnowledgeTablesSQL, createPostgresFactStore, createPostgresKnowledgeStore } from './knowledge.js';
+export { createCredentialsTableSQL, createPostgresCredentialStore } from './credentials.js';
+export type { PostgresCredentialOptions } from './credentials.js';
 
 /**
  * Qualquer cliente com `query(text, values)` no formato do `pg`: `Pool`,

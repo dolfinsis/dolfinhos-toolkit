@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { Actor, DolfinhosTool, FactStore, FactSubject, KnowledgeStore, MemoryAdapter, Pod, PolicyRule, Pricing, SettingsStore, AuditStore, UsageStore } from '@dolfinhos/core';
-import { createDolfinhos, sendNodeResponse, SettingsValidationError, type Dolfinhos, type RunFinishedInfo, type TriggerDefinition } from '@dolfinhos/server';
+import { createDolfinhos, CredentialValidationError, sendNodeResponse, SettingsValidationError, type Dolfinhos, type RunFinishedInfo, type TriggerDefinition } from '@dolfinhos/server';
 import {
   Body,
   type CanActivate,
@@ -72,6 +72,8 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
   knowledge?: KnowledgeStore;
   /** Memória de fatos (rotas `/dolfinhos/facts`). */
   facts?: FactStore;
+  /** Chaves de API por empresa (rotas `/dolfinhos/credentials`, só para quem administra). */
+  credentials?: NonNullable<Parameters<typeof createDolfinhos>[0]['credentials']>;
   /**
    * Como a memória chama a própria pessoa que está no painel, para ela ver e
    * apagar as preferências dela. Padrão: `{ type: 'user', id: actor.id }`.
@@ -188,6 +190,7 @@ export class DolfinhosService implements OnApplicationBootstrap {
       ...(options.usage ? { usage: options.usage } : {}),
       ...(options.knowledge ? { knowledge: options.knowledge } : {}),
       ...(options.facts ? { facts: options.facts } : {}),
+      ...(options.credentials ? { credentials: options.credentials } : {}),
       ...(options.pricing ? { pricing: options.pricing } : {}),
       ...(options.policies ? { policies: options.policies } : {}),
       ...(options.auditReads ? { auditReads: true } : {}),
@@ -196,7 +199,7 @@ export class DolfinhosService implements OnApplicationBootstrap {
       ...(options.onError ? { onError: options.onError } : {}),
     });
     if (options.migrate !== false) {
-      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts]) {
+      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.credentials?.store]) {
         const migrate = (store as { migrate?: () => Promise<void> } | undefined)?.migrate;
         if (migrate) await migrate.call(store).catch((e: unknown) => options.onError?.(e));
       }
@@ -512,6 +515,38 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       const own = !!self && fact.subject.type === self.type && fact.subject.id === self.id;
       if (!own && !this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
       await this.service.client.facts.remove(tenantId, id);
+      json(res, 200, { ok: true });
+    }
+
+    /** Provedores de IA e se a empresa já cadastrou a chave (só o final dela). */
+    @Get('credentials')
+    async credentials(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(res, 200, await this.service.client.credentials.list(this.service.client.tenantOf(ctx)));
+    }
+
+    /** Testa a chave no provedor e grava criptografada. A resposta não traz a chave. */
+    @Put('credentials/:name')
+    async saveCredential(@Req() req: any, @Res() res: unknown, @Param('name') name: string, @Body() body: { value?: unknown } | undefined) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.credentials.set(this.service.client.tenantOf(ctx), name, body?.value, actorId(ctx), ctx.actor as Actor | undefined));
+      } catch (error) {
+        if (error instanceof CredentialValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    @Delete('credentials/:name')
+    async removeCredential(@Req() req: any, @Res() res: unknown, @Param('name') name: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      await this.service.client.credentials.remove(this.service.client.tenantOf(ctx), name, ctx.actor as Actor | undefined);
       json(res, 200, { ok: true });
     }
 

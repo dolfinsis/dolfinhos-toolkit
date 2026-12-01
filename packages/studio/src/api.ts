@@ -151,6 +151,19 @@ export interface Fact {
   createdBy: Actor | null;
 }
 
+/** Provedor de IA e se a empresa já cadastrou a chave (só o final dela vem do servidor). */
+export interface ProviderCredential {
+  name: string;
+  label: string;
+  description?: string;
+  /** O que acontece com a empresa sem chave (definido pela aplicação). */
+  whenMissing?: string;
+  configured: boolean;
+  last4?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export class StudioError extends Error {
   constructor(
     message: string,
@@ -227,6 +240,9 @@ export function createStudioClient(options: StudioClientOptions = {}) {
     factSubjects: (type?: string) => request<Array<FactSubject & { count: number; lastAt: string }>>('GET', `/facts${q({ type })}`),
     facts: (subject: Pick<FactSubject, 'type' | 'id'>) => request<Fact[]>('GET', `/facts${q({ type: subject.type, id: subject.id })}`),
     forget: (id: string) => request<{ ok: true }>('DELETE', `/facts/${encodeURIComponent(id)}`),
+    credentials: () => request<ProviderCredential[]>('GET', '/credentials'),
+    saveCredential: (name: string, value: string) => request<ProviderCredential>('PUT', `/credentials/${encodeURIComponent(name)}`, { value }),
+    removeCredential: (name: string) => request<{ ok: true }>('DELETE', `/credentials/${encodeURIComponent(name)}`),
   };
 }
 
