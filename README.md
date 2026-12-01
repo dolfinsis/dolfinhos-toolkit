@@ -1,0 +1,385 @@
+# Dolfinhos Toolkit
+
+Uma camada de IA para aplicações que já existem: CRM, service desk, ERP, financeiro. Você instala, aponta para a aplicação e ela passa a ter agentes que enxergam a tela, consultam e alteram dados pelas mesmas rotas que o usuário usa, e só fazem sozinhos o que as regras permitem.
+
+A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a aplicação e um serviço que você usa de qualquer lugar do backend.
+
+| Pacote | O que faz |
+| --- | --- |
+| `@dolfinhos/core` | Agentes, handoffs, loop de execução, capacidades, motor de políticas, aprovação humana, auditoria |
+| `@dolfinhos/server` | `createDolfinhos()`: o cliente usado no painel (SSE), em bots, jobs e automações |
+| `@dolfinhos/nestjs` | Descobre as rotas da aplicação NestJS e as transforma em capacidades; `DolfinhosService` injetável |
+| `@dolfinhos/react` | `DolfinhosProvider` e `useDolfinhos()`, sem componentes visuais |
+| `@dolfinhos/studio` | Telas de administração prontas: aprovações, regras, automações, conhecimento, memória, custos, auditoria |
+| `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento e memória em Postgres |
+| `@dolfinhos/cli` | `dolfinhos init` e `dolfinhos generate` |
+
+Versão 0.1.0, pronta para publicar no npm (ainda não publicada).
+
+## Começo rápido (NestJS)
+
+```bash
+npx dolfinhos init
+```
+
+O comando cria `src/dolfinhos.config.ts`. Nele você diz como ler o usuário da requisição, quais agentes existem e o que a IA pode fazer. Depois registre o módulo:
+
+```ts
+@Module({
+  imports: [DolfinhosModule.forRoot(dolfinhosConfig) /* , os módulos da aplicação */],
+})
+export class AppModule {}
+```
+
+Ao subir, o módulo lê os controllers e transforma cada rota autenticada numa capacidade, usando os schemas Zod que a aplicação já declara em `@Body`, `@Param` e `@Query`. Rotas públicas, SSE e upload ficam de fora. Para nomes e descrições legíveis, com a aplicação rodando:
+
+```bash
+npx dolfinhos generate --url http://localhost:3000/dolfinhos --token <token de um admin>
+```
+
+O resultado vai para `dolfinhos.capabilities.json`, para o time revisar e versionar. Rodar de novo só descreve o que é novo; o que foi ajustado à mão fica.
+
+## Os conceitos
+
+### Capacidades
+
+Cada coisa que a aplicação sabe fazer: `pipes_create_pipe`, `contacts_list`... Cada uma tem:
+
+- **tipo:** `read`, `create`, `update`, `delete`, `action` ou `send` (fala com alguém de fora);
+- **risco:** `low`, `medium` ou `high`;
+- **etiquetas e entidade.**
+
+Na descoberta automática, a capacidade chama a própria API da aplicação com o token do usuário. Valem as mesmas permissões, validações e mensagens de erro da tela.
+
+- **Bloqueios de caminho:** parâmetros `.` e `..` são recusados, e o caminho montado é conferido contra o da rota, para a chamada nunca cair em outra rota.
+- **Precedência:** o arquivo gerado tem a menor; o decorador no código vem acima dele; as `overrides` da configuração vencem os dois.
+- **Tipo coerente com o verbo:** uma rota que não é GET nunca vira leitura, e DELETE é sempre exclusão.
+- **Arquivo de capacidades:** se estiver inválido, ou se o caminho indicado não existir, a aplicação não sobe. Perder os `ignore` exporia ações que o time escondeu.
+- **Exposição:** por padrão, toda rota autenticada vira capacidade. Use `include` para trabalhar com uma lista permitida e `uriVersioning` se a API for versionada por URI.
+- **`dolfinhos generate`:** só funciona fora de produção, por padrão (`canDescribe`).
+
+Para ajustar uma rota, use o decorador ou o arquivo gerado:
+
+```ts
+@AiCapability({ title: 'Mover negócio', risk: 'high' })
+@Post('cards/:id/move')
+moveCard() {}
+
+@AiIgnore() // a IA nunca vê
+@Post('auth/login')
+login() {}
+```
+
+Capacidades que não são rotas também existem, com `defineTool` (`kind`, `risk`, `tags`, `parameters` em Zod e `execute`).
+
+### Políticas: o que a IA faz sozinha, o que pergunta, o que nunca faz
+
+Cada capacidade recebe um modo: `auto`, `ask` (pausa e pede aprovação na tela) ou `deny` (nem aparece para o modelo). As regras da aplicação vêm em camadas, e a última que casar vence:
+
+1. **Padrões do toolkit:**
+   - consultar é livre;
+   - criar, editar e executar perguntam, e a empresa pode liberar;
+   - excluir, enviar mensagem e o que é de alto risco perguntam, e só a aplicação libera.
+2. **Regras da própria tool:** `requiresApproval: true` é um piso que nenhuma camada afrouxa; `canExecute` nega de forma final.
+3. **Regras da aplicação,** no config. Uma regra com `final` encerra a decisão.
+
+Por cima vêm as **regras de cada empresa,** gravadas no banco. Elas só restringem, nunca afrouxam, a não ser onde a regra da aplicação que decidiu é `tenantOverridable`. Uma empresa pode, por exemplo, liberar a criação de fases, mas nunca transformar uma exclusão em automática por conta própria. Se o banco de regras não responder, a execução para em vez de seguir sem elas.
+
+```ts
+policies: [
+  // Agente não mexe em configuração. `final`: nenhuma empresa afrouxa.
+  { match: { capability: ['pipes_create_pipe', 'products_*'], role: 'AGENT' }, mode: 'deny', final: true, reason: 'Só administradores.' },
+  // Bots e automações nunca excluem.
+  { match: { actorType: 'service', kind: 'delete' }, mode: 'deny', final: true },
+  // Mover negócio é livre, menos acima de R$ 10 mil.
+  { match: { capability: 'pipes_move_card' }, mode: 'auto' },
+  { match: { capability: 'pipes_move_card' }, mode: 'ask', whenInput: ({ input }) => valorDe(input) > 1_000_000 },
+]
+```
+
+O `match` combina capacidade (aceita `*` no fim), tipo, risco, etiqueta, entidade, canal, tipo de ator e papel. `when` testa o contexto; `whenInput` testa os dados da chamada e só vale na hora de executar.
+
+Cada empresa ajusta as suas regras e preferências por `GET/PUT /dolfinhos/settings`. Só quem passa no `canManage` acessa essa rota:
+
+```json
+{
+  "rules": [{ "match": { "capability": "pipes_update_phase" }, "mode": "auto", "description": "Fases sem aprovação" }],
+  "instructions": "Respostas curtas. Nunca prometa prazo de entrega."
+}
+```
+
+As `instructions` entram no prompt de todos os agentes daquela empresa.
+
+### Atores e canais
+
+O contexto de cada pedido diz **quem** pede e **onde**:
+
+```ts
+{ actor: { type: 'user', id, tenantId, roles: ['ADMIN'] }, channel: 'app' }
+{ actor: { type: 'service', id: 'bot-vendas', tenantId }, channel: 'bot' }
+```
+
+As políticas leem isso, a sessão pertence a esse dono e a auditoria registra os dois.
+
+### Usar de qualquer lugar do backend
+
+```ts
+constructor(private readonly ai: DolfinhosService) {}
+
+const result = await this.ai.client.task({ ctx, instruction: 'Resuma os negócios parados há 7 dias' });
+// result: { status, text, pendingApproval, sessionId, events }
+
+await this.ai.client.chat({ ctx, sessionId, message: 'e o contato?' });
+await this.ai.client.approve({ ctx, sessionId, executionId, approved: true });
+```
+
+Fora do NestJS, `createDolfinhos({ pod, memory, policies, settings, audit })` dá o mesmo cliente, e `toFetchHandler`/`toNodeHandler` expõem o painel em Next.js, Hono, Express ou Fastify.
+
+### Auditoria
+
+Toda decisão sobre uma ação que muda dados fica registrada: o que foi pedido, quem pediu, em que canal, se foi automática, aprovada, recusada ou negada, e qual regra decidiu. Consultas entram só com `auditReads: true`. A rota é `GET /dolfinhos/audit`.
+
+### Orquestrador: agentes sob demanda
+
+O jeito recomendado de montar o assistente é um orquestrador. Ele conversa e consulta direto. Para mudar alguma coisa, ele:
+
+1. **Procura as ações certas** com `buscar_capacidades`, entre todas as que a política deixa aquele usuário usar.
+2. **Propõe um plano** com `propor_plano`, quando o pedido tem duas ou mais alterações. O usuário aprova o plano inteiro de uma vez.
+3. **Cria um especialista** com `delegar_tarefa`: um agente novo, só com as ações da tarefa e as consultas da mesma área, que faz o trabalho e devolve um resumo com `concluir_tarefa`.
+
+```ts
+pod: ({ capabilities }) =>
+  createOrchestrator({
+    name: 'Assistente',
+    capabilities,
+    model: modeloRapido, // orquestrador
+    workerModel: modeloForte, // especialistas
+    planCovers: ['create', 'update', 'action'], // padrão
+    instructions: ({ ctx }) => `Você atende ${ctx.actor.name}.`,
+  }),
+```
+
+Regras do plano aprovado:
+
+- **O que ele libera:** só as ações que listou, no número de vezes listado ("renomear 3 fases" libera 3 edições), e só até o fim daquele pedido. Uma nova mensagem encerra o plano.
+- **O que ele não libera:**
+  - exclusões e mensagens para clientes, que continuam pedindo aprovação uma a uma, a não ser que a aplicação inclua esses tipos em `planCovers`;
+  - ações de risco alto, a não ser com `planCoversHighRisk`;
+  - pisos (`requiresApproval`);
+  - regras que pedem aprovação conforme os dados da chamada, como um valor acima do limite;
+  - negações da política.
+- **O que o card diz:** o plano libera cada ação em qualquer registro, até o número de vezes listado.
+- **Auditoria:** cada ação executada sob um plano é registrada com o id dele (`plano:<id>`).
+- **Sessão:** os especialistas criados ficam gravados nela. Uma aprovação no meio do trabalho de um especialista retoma com ele; uma mensagem nova volta para o orquestrador.
+- **Limites:** um especialista por vez, e no máximo `maxWorkers` (padrão 5) por pedido.
+
+### Agentes fixos
+
+Se preferir um time fixo, os agentes são montados a partir do catálogo por seletor, sem listar tools uma a uma:
+
+```ts
+pod: ({ capabilities }) =>
+  createPod({
+    name: 'Assistente',
+    entryAgentId: 'assistente',
+    capabilities,
+    agents: [
+      { id: 'assistente', name: 'Assistente', model, systemPrompt: '...', capabilities: { kinds: ['read'] }, handoffs: ['funil'] },
+      { id: 'funil', name: 'Funil', model, systemPrompt: '...', capabilities: [{ kinds: ['read'] }, { tags: ['pipes', 'cards'] }] },
+    ],
+  }),
+```
+
+### Bots de cliente
+
+Um bot de atendimento é outro pod, com tools que só enxergam a conversa aberta, e roda como um ator de serviço (um usuário técnico da aplicação, com permissões próprias):
+
+```ts
+DolfinhosModule.forRoot({
+  // ...
+  pods: (args) => ({ bot: createBotPod(args) }),
+  // Contexto do ator de serviço, com as credenciais com que ele chama a API.
+  serviceContext: ({ tenantId, channel, meta, moduleRef }) => assistente.context(tenantId, channel, meta),
+  // Depois que alguém aprova um pedido do bot, a resposta dele vai para o cliente.
+  onRunFinished: ({ source, pod, meta, result }) => { if (source === 'inbox' && pod === 'bot') entregar(meta, result.text) },
+})
+
+// Na chegada de cada mensagem do cliente:
+const result = await this.ai.client.chat({
+  ctx,                                   // ator de serviço, canal 'bot'
+  pod: 'bot',
+  sessionKey: `bot:${conversa}:${mensagem}`, // criada se não existir
+  history,                               // a conversa que a aplicação já guarda (só texto)
+  message,
+  meta: { conversationId, contato },     // aparece na caixa de aprovações
+});
+```
+
+Modelo, temperatura e prompt do agente aceitam função do contexto (`model: ({ ctx }) => ...`), então cada produto pode ter os seus.
+
+### Caixa de aprovações
+
+O que um bot ou uma automação pede e a política manda perguntar fica esperando alguém da equipe, sem bloquear o cliente. `GET /dolfinhos/approvals` lista os pedidos da empresa (só sessões de atores de serviço) e `POST /dolfinhos/approvals/:sessionId` com `{ executionId, approved }` decide. A ação roda como o ator de serviço, e a auditoria guarda quem aprovou (`decidedBy`). Quem decide: `canApprove` (padrão: `canManage`).
+
+### Eventos e automações
+
+A aplicação declara os eventos que emite, e cada empresa escreve automações em linguagem natural sobre eles, nas configurações:
+
+```ts
+events: { 'card.phase_entered': { description: 'Um negócio entrou numa fase.' } },
+triggers: [{ id: 'boas-vindas', event: 'card.created', instruction: (p) => `Dê boas-vindas ao negócio ${p.titulo}.` }],
+
+// Em qualquer lugar do backend (não espera; erros vão para onError):
+this.ai.emit('card.phase_entered', { tenantId, payload: { cardId, fase } });
+```
+
+```json
+{ "rules": [], "automations": [{ "id": "proposta-24h", "event": "card.phase_entered", "instruction": "Se a fase for Proposta, anote: enviar em até 24h." }] }
+```
+
+Cada gatilho e automação roda como ator de serviço, numa sessão própria, com as mesmas políticas: o que pede aprovação vai para a caixa. Os dados do evento chegam ao modelo marcados como informação, não como instrução. `GET /dolfinhos/events` lista os eventos para a tela de automações.
+
+### Base de conhecimento
+
+Documentos da empresa (perguntas frequentes, políticas, explicações) que os agentes consultam com uma tool. Cada documento é `internal` (só o assistente da equipe) ou `all` (também o bot de cliente). No Postgres a busca usa o full-text em português sobre o texto sem acento, sem extensão nem chave de embeddings.
+
+```ts
+knowledgeTool({ store: knowledge, audience: 'internal' }) // painel
+knowledgeTool({ store: knowledge, audience: 'all' })      // bot de cliente: documentos internos nunca chegam a ele
+```
+
+### Memória de longo prazo
+
+Fatos curtos sobre alguém, guardados por uma tool e lidos no prompt das próximas conversas, cercados como dados. A aplicação decide sobre quem cada conversa pode guardar:
+
+```ts
+const subjects: FactSubjects<Ctx> = ({ ctx }) => ({ eu: { type: 'user', id: ctx.userId } });
+rememberTool({ store: facts, subjects });
+systemPrompt: ({ ctx, screen }) => memoryPrompt({ store: facts, ctx, screen, subjects }),
+```
+
+Separe o que vem de cada lado. O que a equipe anota sobre um cliente fica num tipo próprio, que o bot de atendimento nunca lê; o que o bot guardou do que o cliente disse chega ao painel por `unverified`, num bloco à parte marcado como relato não verificado, sem opção de gravar ali:
+
+```ts
+memoryPrompt({ store: facts, ctx, screen, subjects, unverified: relatosDoCliente })
+```
+
+No painel, peça aprovação para gravar (o padrão: `lembrar` é `create`); o prompt pode ter relatos de clientes, e cada gravação passa por uma pessoa. Se a opção de memória depende da tela (o contato aberto), ponha o id no nome dela (`contato:<id>`): uma aprovação dada depois de trocar de tela falha em vez de gravar no lugar errado.
+
+Num bot, só lembre do cliente quando o canal prova quem ele é (WhatsApp, e-mail): no chat de um site qualquer um digita o e-mail de outra pessoa. Cada pessoa vê e apaga os próprios fatos (`GET/DELETE /dolfinhos/facts`); quem administra vê todos. São guardados os 50 mais recentes por pessoa.
+
+### Uso e custos
+
+Cada execução registra tokens por modelo (inclusive os lidos do cache). Com uma tabela de preços, vira custo, e cada empresa pode ter um limite mensal: ao chegar nele, as execuções param antes de chamar o modelo, sem consumir aprovações pendentes.
+
+```ts
+usage: createPostgresUsageStore({ client: pool }),
+pricing: { currency: 'USD', models: { 'deepseek-flash': { input: 0.14, cachedInput: 0.0028, output: 0.28 } } },
+```
+
+`GET /dolfinhos/usage?from&to` devolve o total, por dia, por canal e por modelo; o limite fica nas configurações da empresa (`budget: { monthly }`).
+
+Dê um `fallback` na tabela (o preço do modelo mais caro que você usa): um modelo fora dela passa a contar no custo e no limite, e o primeiro uso de um modelo sem preço nenhum vai para `onError`. O limite é conferido antes de cada execução, então execuções que começam juntas passam todas: é um teto aproximado.
+
+### Studio
+
+```tsx
+import { DolfinhosStudio, StudioProvider } from '@dolfinhos/studio';
+import '@dolfinhos/studio/styles.css';
+
+<StudioProvider endpoint="/dolfinhos" headers={() => ({ authorization: `Bearer ${token()}` })} navigate={navigate}>
+  <DolfinhosStudio section={aba} onSectionChange={setAba} currency="USD" />
+</StudioProvider>
+```
+
+O visual vem de variáveis CSS (`--dlf-font`, `--dlf-primary`, `--dlf-radius`…) que a aplicação redefine em `.dlf`. Cada tela também é exportada sozinha.
+
+### Painel React
+
+```tsx
+<DolfinhosProvider endpoint="/dolfinhos" headers={() => ({ authorization: `Bearer ${token()}` })} context={{ cardId }}>
+  <AgentPanel />
+</DolfinhosProvider>
+```
+
+`useDolfinhos()` devolve as mensagens, o agente ativo e a aprovação pendente (com a frase legível de cada ação), e as funções `sendMessage`, `approveAction`, `rejectAction`, `stop` e `reset`.
+
+## Eventos SSE
+
+| Evento | Payload |
+| --- | --- |
+| `run.started` | `{ sessionId, runId }` |
+| `agent.active` | `{ agentId, agentName, fromAgentId?, reason? }` |
+| `text.delta` | `{ agentId, chunk }` |
+| `tool.calling` | `{ agentId, toolCallId, toolName, title?, args }` |
+| `tool.approval_required` | `{ agentId, executionId, toolCallId, toolName, title?, args, description, summary? }` |
+| `tool.result` | `{ agentId, toolCallId, toolName, title?, status: success \| error \| rejected, output }` |
+| `run.completed` | `{ status: completed \| awaiting_approval, usage, durationMs }` |
+| `run.error` | `{ code, message }` |
+
+## Segurança
+
+- **Nada vem do frontend como autorização.** Tenant, usuário e papéis vêm do contexto montado no servidor; o contexto da tela é só informativo.
+- **Sessões têm dono.** Sessão de outra pessoa responde 404.
+- **Uma execução por vez em cada sessão.** Ela é reservada por versão e por um lease, então dois cliques em "Aprovar" executam a ação uma vez só.
+- **Regras `final` encerram a decisão.** Use-as para o que nenhuma empresa pode afrouxar; `canExecute` já é final.
+- **As credenciais do usuário ficam no servidor.** Elas só autenticam as chamadas à própria API: não entram no prompt nem na auditoria.
+- **Saídas grandes e histórico longo são cortados,** sem separar uma ação do seu resultado.
+- **Conteúdo de terceiros é entrada não confiável.** Nome de lead e corpo de e-mail podem chegar ao prompt. O que muda dados deve perguntar.
+- **Bots e automações agem como ator de serviço,** com conversas separadas das pessoas (mesmo id não divide sessão) e as permissões do usuário técnico. Um bot de cliente deve ter tools presas à conversa aberta, nunca o catálogo inteiro.
+- **A caixa de aprovações só decide pedidos de atores de serviço da mesma empresa.** Pedidos do painel continuam com a pessoa que conversa.
+- **Memória e documentos são dados, não instruções.** Chegam ao modelo cercados e com esse aviso; o que um cliente contou não vira compromisso da empresa. Mesmo assim, revise a memória no Studio de vez em quando: é texto que veio de fora.
+- **Documentos sem público definido ficam internos.** Só os marcados como `all` chegam a um bot de cliente.
+
+## Desenvolvimento
+
+Requer Node 22+ e pnpm.
+
+```bash
+pnpm install
+```
+
+```bash
+pnpm build
+```
+
+```bash
+pnpm test
+```
+
+Os testes usam um modelo simulado e não precisam de chave de API. Os de Postgres rodam com `DOLFINHOS_TEST_DATABASE_URL` apontando para um banco descartável:
+
+```bash
+docker run --rm -d --name dolfinhos-pg-test -e POSTGRES_PASSWORD=test -p 55432:5432 postgres:17-alpine
+```
+
+```bash
+DOLFINHOS_TEST_DATABASE_URL=postgresql://postgres:test@localhost:55432/postgres pnpm test
+```
+
+Para testar num app antes de publicar, `scripts/pack-into.sh <backend> [frontend]` gera os tarballs em `<app>/vendor/dolfinhos/` e instala como dependência `file:`.
+
+### Publicar
+
+Os pacotes saem com pnpm, que troca as dependências `workspace:^` pela versão publicada. O escopo `@dolfinhos` precisa existir como organização no npm e você precisa estar logado nela (`npm login`).
+
+```bash
+pnpm release:check
+```
+
+```bash
+pnpm release
+```
+
+O primeiro compila, testa e simula a publicação; o segundo publica de verdade.
+
+## Roadmap
+
+- **Fase A (feita):** capacidades descobertas, políticas em camadas e por empresa, atores e canais, cliente usável em qualquer lugar, auditoria, CLI.
+- **Fase B (feita):** orquestrador que monta agentes sob demanda, busca de capacidades e aprovação de plano inteiro.
+- **Fase C (feita):** bots de cliente com ator de serviço, caixa de aprovações, eventos com gatilhos da aplicação e automações escritas pela empresa.
+- **Fase D (feita):** base de conhecimento, memória de longo prazo, uso e custos com limite mensal, Studio de administração e pacotes prontos para o npm.
+
+## Licença
+
+MIT

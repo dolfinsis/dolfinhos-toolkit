@@ -1,0 +1,27 @@
+# @dolfinhos/core
+
+O núcleo do Dolfinhos: agentes, tools com Zod, políticas do que a IA faz sozinha, pergunta ou nunca faz, orquestrador que cria especialistas sob demanda, base de conhecimento, memória e contagem de uso. Roda no servidor, com o [AI SDK](https://ai-sdk.dev) e qualquer provedor que ele suporte.
+
+```bash
+npm install @dolfinhos/core ai zod
+```
+
+```ts
+import { createOrchestrator, defineTool } from '@dolfinhos/core';
+import { z } from 'zod';
+
+const criarContato = defineTool({
+  name: 'criar_contato',
+  title: 'Criar contato',
+  kind: 'create',
+  description: 'Cadastra um contato.',
+  parameters: z.object({ nome: z.string() }),
+  execute: async ({ nome }, ctx) => contatos.criar(ctx.tenantId, nome),
+});
+
+const pod = createOrchestrator({ name: 'Assistente', capabilities: [criarContato], model });
+```
+
+Ações que mudam dados pedem aprovação por padrão. Para servir o pod por HTTP use `@dolfinhos/server`; em NestJS, `@dolfinhos/nestjs` descobre as rotas da aplicação sozinho.
+
+Licença MIT.

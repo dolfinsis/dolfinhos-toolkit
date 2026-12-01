@@ -1,0 +1,24 @@
+{
+  "name": "dolfinhos-toolkit",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "pnpm@12.25.1",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck",
+    "clean": "turbo run clean",
+    "release:check": "pnpm build && pnpm test && pnpm -r publish --dry-run --no-git-checks",
+    "release": "pnpm build && pnpm test && pnpm -r publish"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsup": "^9.0.0",
+    "turbo": "^2.11.13",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

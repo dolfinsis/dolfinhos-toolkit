@@ -1,0 +1,7 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": { "@dolfinhos/core/protocol": ["../core/src/protocol.ts"] }
+  },
+  "include": ["src", "test", "tsup.config.ts", "vitest.config.ts"]
+}

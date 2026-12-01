@@ -1,0 +1,279 @@
+import 'reflect-metadata';
+import { createInMemoryAdapter, createInMemoryAuditStore, createInMemoryFactStore, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
+import { Body, type CanActivate, Controller, Delete, Get, type ExecutionContext, Injectable, Module, Param, Patch, Post, Query, Req, SetMetadata, Sse, UnauthorizedException } from '@nestjs/common';
+import { APP_GUARD, NestFactory, Reflector } from '@nestjs/core';
+import type { INestApplication } from '@nestjs/common';
+import { of } from 'rxjs';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { scriptedModel } from '../../core/test/helpers.js';
+import { AiCapability, AiIgnore, DolfinhosModule, DolfinhosService, type DolfinhosModuleOptions } from '../src/index.js';
+
+// --- uma aplicação de exemplo ----------------------------------------------------
+
+const Public = () => SetMetadata('isPublic', true);
+const items = new Map<string, { id: string; name: string; archived: boolean; createdBy: string }>([['i1', { id: 'i1', name: 'Mesa', archived: false, createdBy: 'seed' }]]);
+const itemSchema = z.object({ name: z.string().trim().min(1).max(50), quando: z.coerce.date().optional() });
+
+@Injectable()
+class HeaderAuthGuard implements CanActivate {
+  constructor(private readonly reflector: Reflector) {}
+  canActivate(context: ExecutionContext) {
+    if (this.reflector.getAllAndOverride('isPublic', [context.getHandler(), context.getClass()])) return true;
+    const req = context.switchToHttp().getRequest();
+    const header = req.headers.authorization as string | undefined;
+    if (!header?.startsWith('Bearer ')) throw new UnauthorizedException();
+    const [id, role] = header.slice(7).split(':');
+    req.user = { id, role, tenantId: 't1' };
+    return true;
+  }
+}
+
+@Controller('items')
+class ItemsController {
+  @Get()
+  list(@Query('q') q?: string) {
+    return [...items.values()].filter((i) => !q || i.name.includes(q));
+  }
+
+  @Get(':id')
+  get(@Param('id', { schema: z.string().min(1) }) id: string) {
+    return items.get(id);
+  }
+
+  @Post()
+  create(@Body({ schema: itemSchema }) body: z.infer<typeof itemSchema>, @Req() req: { user: { id: string } }) {
+    const item = { id: `i${items.size + 1}`, name: body.name, archived: false, createdBy: req.user.id };
+    items.set(item.id, item);
+    return item;
+  }
+
+  @Patch(':id')
+  @AiCapability({ title: 'Renomear item', description: 'Muda o nome de um item.' })
+  rename(@Param('id') id: string, @Body({ schema: itemSchema }) body: z.infer<typeof itemSchema>) {
+    items.get(id)!.name = body.name;
+    return items.get(id);
+  }
+
+  @Post(':id/archive')
+  archive(@Param('id') id: string) {
+    items.get(id)!.archived = true;
+    return items.get(id);
+  }
+
+  @Delete(':id')
+  remove(@Param('id') id: string) {
+    items.delete(id);
+  }
+
+  @Get('public/health')
+  @Public()
+  health() {
+    return 'ok';
+  }
+
+  @Get('internal/secret')
+  @AiIgnore()
+  secret() {
+    return 'segredo';
+  }
+
+  @Sse('stream')
+  stream() {
+    return of({ data: 'x' });
+  }
+}
+
+type Ctx = { actor: { type: 'user'; id: string; tenantId: string; roles: string[] }; tenantId: string; userId: string };
+
+const steps: Parameters<typeof scriptedModel>[0] = [];
+const options: DolfinhosModuleOptions<Ctx> = {
+  context: (req: { user?: { id: string; role: string; tenantId: string } }) =>
+    req.user ? { actor: { type: 'user', id: req.user.id, tenantId: req.user.tenantId, roles: [req.user.role] }, tenantId: req.user.tenantId, userId: req.user.id } : null,
+  pod: ({ capabilities }) =>
+    createPod({ name: 'app', entryAgentId: 'a', capabilities, agents: [{ id: 'a', name: 'Assistente', model: scriptedModel(steps), systemPrompt: 's', capabilities: { kinds: ['read', 'create', 'update', 'delete', 'action'] } }] }),
+  memory: createInMemoryAdapter(),
+  settings: createInMemorySettingsStore(),
+  audit: createInMemoryAuditStore(),
+  knowledge: createInMemoryKnowledgeStore(),
+  facts: createInMemoryFactStore(),
+  canManage: (ctx) => ctx.actor.roles.includes('ADMIN'),
+  capabilitiesFile: false,
+  overrides: { items_remove: { title: 'Excluir item', risk: 'high' } },
+  // O bot age como um usuário técnico, com credenciais próprias.
+  serviceContext: ({ tenantId, actor }) =>
+    ({ actor: { ...actor, tenantId }, tenantId, credentials: { authorization: 'Bearer assistente:AGENT' } }) as unknown as Ctx,
+};
+
+// Um nome que colidiria com o prefixo das transferências não pode derrubar a aplicação.
+@Controller('transfer')
+class TransferController {
+  @Post(':id')
+  toAccount(@Param('id') id: string) {
+    return { id };
+  }
+}
+
+@Module({ imports: [DolfinhosModule.forRoot(options)], controllers: [ItemsController, TransferController], providers: [{ provide: APP_GUARD, useClass: HeaderAuthGuard }] })
+class AppModule {}
+
+// --- testes ----------------------------------------------------------------------
+
+let app: INestApplication;
+let base: string;
+
+async function post(path: string, body: unknown, user = 'ana:ADMIN') {
+  const res = await fetch(base + path, { method: 'POST', headers: { authorization: `Bearer ${user}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  if (!res.headers.get('content-type')?.includes('event-stream')) return { status: res.status, events: [] as DolfinhosEvent[], json: await res.json() };
+  const events: DolfinhosEvent[] = [];
+  const parser = createSSEParser((e) => events.push(e));
+  parser.feed(await res.text());
+  parser.end();
+  return { status: res.status, events, json: null };
+}
+
+beforeAll(async () => {
+  app = await NestFactory.create(AppModule, { logger: false });
+  await app.listen(0, '127.0.0.1');
+  base = await app.getUrl();
+  options.apiUrl = base;
+});
+afterAll(() => app?.close());
+
+describe('descoberta', () => {
+  it('transforma as rotas autenticadas em capacidades, com tipo, área e schemas', () => {
+    const caps = app.get(DolfinhosService).capabilities;
+    expect(caps.map((c) => [c.name, c.tool.kind, `${c.route.method} ${c.route.path}`])).toEqual([
+      ['items_list', 'read', 'GET /items'],
+      ['items_get', 'read', 'GET /items/:id'],
+      ['items_create', 'create', 'POST /items'],
+      ['items_rename', 'update', 'PATCH /items/:id'],
+      ['items_archive', 'action', 'POST /items/:id/archive'],
+      ['items_remove', 'delete', 'DELETE /items/:id'],
+      ['op_transfer_to_account', 'action', 'POST /transfer/:id'],
+    ]); // sem a pública, a ignorada, o SSE nem as rotas do próprio Dolfinhos
+    const byName = Object.fromEntries(caps.map((c) => [c.name, c.tool]));
+    expect(byName.items_rename).toMatchObject({ title: 'Renomear item', description: 'Muda o nome de um item.', tags: ['items'], entity: 'items' });
+    expect(byName.items_remove).toMatchObject({ title: 'Excluir item', risk: 'high' });
+    expect(Object.keys((byName.items_create!.parameters as z.ZodObject).shape)).toEqual(['dados']);
+    expect(Object.keys((byName.items_list!.parameters as z.ZodObject).shape)).toEqual(['q']);
+  });
+});
+
+describe('painel e API', () => {
+  it('cria pelo chat: pede aprovação e executa como o usuário que aprovou', async () => {
+    steps.push({ toolCalls: [{ name: 'items_create', input: { dados: { name: 'Cadeira' } } }] }, { text: 'Criei.' });
+    const first = await post('/dolfinhos', { message: 'crie uma cadeira' });
+    expect(first.events.map((e) => e.type)).toEqual(['run.started', 'agent.active', 'tool.approval_required', 'run.completed']);
+    const approval = first.events[2] as Extract<DolfinhosEvent, { type: 'tool.approval_required' }>;
+    expect(approval.summary).toBe('Create — name: Cadeira');
+    const sessionId = (first.events[0] as { sessionId: string }).sessionId;
+
+    const second = await post('/dolfinhos', { sessionId, approval: { executionId: approval.executionId, approved: true } });
+    expect(second.events.find((e) => e.type === 'tool.result')).toMatchObject({ status: 'success', output: { name: 'Cadeira', createdBy: 'ana' } });
+  });
+
+  it('ação sobre um registro mostra o nome dele no pedido de aprovação', async () => {
+    steps.push({ toolCalls: [{ name: 'items_archive', input: { id: 'i1' } }] });
+    const run = await post('/dolfinhos', { message: 'arquive a mesa' });
+    expect(run.events.find((e) => e.type === 'tool.approval_required')).toMatchObject({ summary: 'Archive "Mesa"' });
+  });
+
+  it('o serviço é injetável e roda tarefas pelo backend', async () => {
+    steps.push({ toolCalls: [{ name: 'items_list', input: { q: 'Cad' } }] }, { text: 'Achei a cadeira.' });
+    const service = app.get(DolfinhosService);
+    const result = await service.client.task({
+      ctx: { actor: { type: 'user', id: 'ana', tenantId: 't1', roles: ['ADMIN'] }, tenantId: 't1', userId: 'ana', credentials: { authorization: 'Bearer ana:ADMIN' } },
+      instruction: 'procure cadeiras',
+    });
+    expect(result).toMatchObject({ status: 'completed', text: 'Achei a cadeira.' });
+    expect(result.events.find((e) => e.type === 'tool.result')).toMatchObject({ output: [{ name: 'Cadeira' }] });
+  });
+
+  it('".." num parâmetro de caminho é recusado antes de qualquer chamada', async () => {
+    steps.push({ toolCalls: [{ name: 'items_archive', input: { id: '..' } }] }, { text: 'Não deu.' });
+    const run = await post('/dolfinhos', { message: 'arquive' });
+    expect(run.events.map((e) => e.type)).not.toContain('tool.approval_required');
+    expect(run.events.find((e) => e.type === 'tool.result')).toMatchObject({ status: 'error' });
+    expect(JSON.stringify(run.events.find((e) => e.type === 'tool.result'))).toContain('Parâmetros inválidos');
+  });
+
+  it('sem login responde 401', async () => {
+    const res = await fetch(base + '/dolfinhos', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    expect(res.status).toBe(401);
+  });
+});
+
+describe('administração', () => {
+  it('caixa de aprovações: o bot pede, quem administra decide, e a ação roda como o bot', async () => {
+    const service = app.get(DolfinhosService);
+    steps.push({ toolCalls: [{ name: 'items_create', input: { dados: { name: 'Banco' } } }] }, { text: 'Cadastrei o banco.' });
+    const botCtx = { actor: { type: 'service', id: 'assistente', tenantId: 't1' }, tenantId: 't1', channel: 'bot', credentials: { authorization: 'Bearer assistente:AGENT' } };
+    const asked = await service.client.chat({ ctx: botCtx, message: 'quero um banco', sessionKey: 'bot:c1:m1', meta: { contato: 'Zé' } });
+    expect(asked.status).toBe('awaiting_approval');
+
+    const get = (user: string) => fetch(base + '/dolfinhos/approvals', { headers: { authorization: `Bearer ${user}` } });
+    expect((await get('bia:AGENT')).status).toBe(403);
+    const list = await (await get('ana:ADMIN')).json();
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ sessionId: 'bot:c1:m1', channel: 'bot', meta: { contato: 'Zé' }, pendingApproval: { toolName: 'items_create' } });
+
+    const bad = await post('/dolfinhos/approvals/bot:c1:m1', { executionId: 'x', approved: true });
+    expect(bad.status).toBe(404);
+    const decided = await post('/dolfinhos/approvals/bot:c1:m1', { executionId: list[0].pendingApproval.executionId, approved: true });
+    expect(decided.status).toBe(200);
+    expect(decided.json).toMatchObject({ status: 'completed', text: 'Cadastrei o banco.' });
+    expect([...items.values()].find((i) => i.name === 'Banco')).toMatchObject({ createdBy: 'assistente' });
+    const audit = await (await fetch(base + '/dolfinhos/audit?sessionId=bot:c1:m1', { headers: { authorization: 'Bearer ana:ADMIN' } })).json();
+    expect(audit[0]).toMatchObject({ capability: 'items_create', decision: 'approved', decidedBy: { id: 'ana' } });
+  });
+
+  it('base de conhecimento só para quem administra; cada pessoa vê e apaga a própria memória', async () => {
+    const get = (path: string, user = 'ana:ADMIN') => fetch(base + path, { headers: { authorization: `Bearer ${user}` } });
+    const del = (path: string, user = 'ana:ADMIN') => fetch(base + path, { method: 'DELETE', headers: { authorization: `Bearer ${user}` } });
+    expect((await get('/dolfinhos/knowledge', 'bia:AGENT')).status).toBe(403);
+    const saved = await post('/dolfinhos/knowledge', { title: 'Política de Trocas', content: 'Trocas em até 7 dias.', audience: 'all' });
+    expect(saved.status).toBe(200);
+    expect(saved.json.id).toMatch(/^politica-de-trocas-/);
+    expect((await post('/dolfinhos/knowledge', { title: '', content: 'x' })).status).toBe(400);
+    const hits = await (await get('/dolfinhos/knowledge/search?q=prazo%20de%20troca&audience=all')).json();
+    expect(hits[0]).toMatchObject({ title: 'Política de Trocas' });
+
+    const facts = options.facts!;
+    const mine = await facts.add({ tenantId: 't1', subject: { type: 'user', id: 'bia' }, text: 'Prefere respostas em tabela', createdBy: null });
+    const contact = await facts.add({ tenantId: 't1', subject: { type: 'contact', id: 'c1', label: 'Zé' }, text: 'Cliente VIP', createdBy: null });
+    expect((await (await get('/dolfinhos/facts?type=user&id=bia', 'bia:AGENT')).json())[0]).toMatchObject({ text: 'Prefere respostas em tabela' });
+    expect((await get('/dolfinhos/facts?type=contact&id=c1', 'bia:AGENT')).status).toBe(403);
+    expect((await get('/dolfinhos/facts', 'bia:AGENT')).status).toBe(403);
+    expect((await (await get('/dolfinhos/facts')).json()).map((s: { id: string }) => s.id).sort()).toEqual(['bia', 'c1']);
+    expect((await del(`/dolfinhos/facts/${contact.id}`, 'bia:AGENT')).status).toBe(403);
+    expect((await del(`/dolfinhos/facts/${mine.id}`, 'bia:AGENT')).status).toBe(200);
+    expect((await del(`/dolfinhos/facts/${mine.id}`, 'bia:AGENT')).status).toBe(404);
+
+    expect((await get('/dolfinhos/usage', 'bia:AGENT')).status).toBe(403);
+    expect((await get('/dolfinhos/usage?from=ontem')).status).toBe(400);
+    expect(await (await get('/dolfinhos/usage')).json()).toMatchObject({ total: { calls: 0 }, byDay: [], currency: null, budget: null });
+  });
+
+  it('configurações e auditoria só para quem administra; valida o formato', async () => {
+    const put = (body: unknown, user: string) =>
+      fetch(base + '/dolfinhos/settings', { method: 'PUT', headers: { authorization: `Bearer ${user}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect((await put({ rules: [] }, 'bia:AGENT')).status).toBe(403);
+    expect((await put({ rules: [{ mode: 'talvez' }] }, 'ana:ADMIN')).status).toBe(400);
+    const saved = await put({ rules: [{ match: { capability: 'items_create' }, mode: 'auto' }], instructions: 'Seja breve.' }, 'ana:ADMIN');
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ rules: [{ mode: 'auto' }], instructions: 'Seja breve.', updatedBy: 'ana' });
+
+    // Com a regra da empresa, criar não pede mais aprovação.
+    steps.push({ toolCalls: [{ name: 'items_create', input: { dados: { name: 'Banco' } } }] }, { text: 'Feito.' });
+    const run = await post('/dolfinhos', { message: 'crie um banco' });
+    expect(run.events.map((e) => e.type)).not.toContain('tool.approval_required');
+
+    const audit = await (await fetch(base + '/dolfinhos/audit', { headers: { authorization: 'Bearer ana:ADMIN' } })).json();
+    expect(audit[0]).toMatchObject({ capability: 'items_create', decision: 'auto', actor: { id: 'ana' }, channel: 'app' });
+    const badLimit = await fetch(base + '/dolfinhos/audit?limit=-1', { headers: { authorization: 'Bearer ana:ADMIN' } });
+    expect(badLimit.status).toBe(400);
+    const caps = await (await fetch(base + '/dolfinhos/capabilities', { headers: { authorization: 'Bearer ana:ADMIN' } })).json();
+    expect(caps.find((c: { name: string }) => c.name === 'items_remove')).toMatchObject({ kind: 'delete', risk: 'high', http: 'DELETE /items/:id' });
+  });
+});

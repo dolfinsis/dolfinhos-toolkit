@@ -1,0 +1,264 @@
+import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { capabilityInfo, createOrchestrator, defineTool, searchCatalog, toSessionSnapshot, type AuditEntry, type CatalogEntry, type DolfinhosTool } from '../src/index.js';
+import { collect, scriptedModel } from './helpers.js';
+
+const ctx = { actor: { type: 'user' as const, id: 'ana', tenantId: 't1', roles: ['ADMIN'] }, channel: 'app' };
+
+function catalog(executed: string[]) {
+  const t = (name: string, title: string, kind: 'read' | 'create' | 'update' | 'delete', tags: string[], parameters: z.ZodObject<z.ZodRawShape> = z.object({ id: z.string() })) =>
+    defineTool({
+      name,
+      title,
+      kind,
+      tags,
+      description: `${title} no sistema.`,
+      parameters,
+      execute: (input) => {
+        executed.push(`${name}:${JSON.stringify(input)}`);
+        return { ok: true };
+      },
+    });
+  return [
+    t('criar_funil', 'Criar funil', 'create', ['pipes'], z.object({ nome: z.string() })),
+    t('renomear_fase', 'Renomear fase', 'update', ['pipes']),
+    t('excluir_fase', 'Excluir fase', 'delete', ['pipes']),
+    t('ver_funil', 'Ver funil', 'read', ['pipes']),
+    t('ver_contato', 'Ver contato', 'read', ['contacts']),
+  ];
+}
+
+describe('searchCatalog', () => {
+  it('acha por palavras, plural e acento, título primeiro', () => {
+    const entries: CatalogEntry[] = catalog([]).map((tool) => ({ ...capabilityInfo(tool), title: tool.title!, description: tool.description }));
+    expect(searchCatalog(entries, 'criar funis')[0]!.name).toBe('criar_funil');
+    expect(searchCatalog(entries, 'renomeação de fáses').map((e) => e.name)).toContain('renomear_fase');
+    expect(searchCatalog(entries, 'xyzzy')).toEqual([]);
+  });
+});
+
+describe('orquestrador', () => {
+  it('plano aprovado uma vez, especialista criado sob demanda, exclusão e excesso ainda perguntam', async () => {
+    const executed: string[] = [];
+    const audits: AuditEntry[] = [];
+    const onAudit = (e: AuditEntry) => void audits.push(e);
+    const orchestratorModel = scriptedModel(
+      [
+        { toolCalls: [{ name: 'buscar_capacidades', input: { consulta: 'criar funil fases' } }] },
+        {
+          text: 'Proponho este plano.',
+          toolCalls: [
+            {
+              name: 'propor_plano',
+              input: {
+                passos: [
+                  { descricao: 'Criar o funil Pós-venda', capacidades: ['criar_funil'] },
+                  { descricao: 'Renomear as fases', capacidades: ['renomear_fase'], vezes: 2 },
+                ],
+              },
+            },
+          ],
+        },
+        { toolCalls: [{ name: 'delegar_tarefa', input: { objetivo: 'Criar o funil Pós-venda e renomear duas fases', capacidades: ['criar_funil', 'renomear_fase', 'excluir_fase'], nome: 'Especialista em funil' } }] },
+        { text: 'Pronto: funil criado.' },
+      ],
+      'orq',
+    );
+    const workerModel = scriptedModel(
+      [
+        {
+          toolCalls: [
+            { name: 'criar_funil', input: { nome: 'Pós-venda' } },
+            { name: 'renomear_fase', input: { id: 'a' } },
+            { name: 'renomear_fase', input: { id: 'b' } },
+          ],
+        },
+        { toolCalls: [{ name: 'excluir_fase', input: { id: 'c' } }] },
+        { toolCalls: [{ name: 'renomear_fase', input: { id: 'd' } }] },
+        { toolCalls: [{ name: 'concluir_tarefa', input: { resumo: 'Criei o funil e renomeei duas fases; a terceira foi recusada.' } }] },
+      ],
+      'worker',
+    );
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog(executed), model: orchestratorModel, workerModel });
+
+    // 1. Busca e propõe o plano: pausa para aprovar o plano inteiro.
+    const r1 = await collect({ pod, ctx, message: 'crie o funil Pós-venda e renomeie as fases', onAudit });
+    expect(r1.result.status).toBe('awaiting_approval');
+    const planApproval = r1.events.find((e) => e.type === 'tool.approval_required');
+    expect(planApproval).toMatchObject({ toolName: 'propor_plano', title: 'Plano' });
+    expect((planApproval as { summary: string }).summary).toBe(
+      'Plano em 2 passos:\n1. Criar o funil Pós-venda (Criar funil)\n2. Renomear as fases (Renomear fase, até 2x)\nO plano libera essas ações em qualquer registro, até o número de vezes indicado.',
+    );
+    // O orquestrador só vê consultas e as próprias ferramentas.
+    expect(orchestratorModel.doStreamCalls[0]!.tools!.map((t) => t.name).sort()).toEqual(['buscar_capacidades', 'delegar_tarefa', 'propor_plano', 'ver_contato', 'ver_funil']);
+
+    // 2. Aprova: delega, o especialista cria e renomeia duas vezes sem perguntar; a exclusão pausa.
+    const r2 = await collect({ pod, ctx, ...r1.result, approval: { executionId: r1.result.pending!.executionId, approved: true }, onAudit });
+    const spawned = r2.events.find((e) => e.type === 'agent.active' && e.agentId === 'especialista-1');
+    expect(spawned).toMatchObject({ agentName: 'Especialista em funil', fromAgentId: 'orquestrador' });
+    expect(executed).toEqual(['criar_funil:{"nome":"Pós-venda"}', 'renomear_fase:{"id":"a"}', 'renomear_fase:{"id":"b"}']);
+    expect(r2.result).toMatchObject({ status: 'awaiting_approval', activeAgentId: 'especialista-1' });
+    expect(r2.result.pending!.call.toolName).toBe('excluir_fase');
+    expect(r2.result.agents).toHaveLength(1);
+    expect(r2.result.plan!.remaining).toEqual({ criar_funil: 0, renomear_fase: 0 });
+    // O especialista recebeu só as ações escolhidas, as consultas da área e o concluir.
+    expect(workerModel.doStreamCalls[0]!.tools!.map((t) => t.name).sort()).toEqual(['concluir_tarefa', 'criar_funil', 'excluir_fase', 'renomear_fase', 'ver_funil']);
+
+    // 3. Aprova a exclusão: o especialista é reconstruído da sessão e segue; a 3ª renomeação passa do plano e pergunta.
+    const r3 = await collect({ pod, ctx, ...r2.result, approval: { executionId: r2.result.pending!.executionId, approved: true }, onAudit });
+    expect(executed.at(-1)).toBe('excluir_fase:{"id":"c"}');
+    expect(r3.result.pending!.call.toolName).toBe('renomear_fase');
+
+    // 4. Recusa: o especialista conclui e devolve ao orquestrador, que responde. Plano encerrado.
+    const r4 = await collect({ pod, ctx, ...r3.result, approval: { executionId: r3.result.pending!.executionId, approved: false }, onAudit });
+    expect(r4.events.filter((e) => e.type === 'agent.active').at(-1)).toMatchObject({ agentId: 'orquestrador' });
+    expect(r4.result).toMatchObject({ status: 'completed', activeAgentId: 'orquestrador', plan: null });
+    expect(executed).toHaveLength(4);
+
+    const planRule = audits.find((a) => a.capability === 'criar_funil')!.rule;
+    expect(planRule).toMatch(/^plano:/);
+    expect(audits.filter((a) => a.rule === planRule).map((a) => a.capability)).toEqual(['criar_funil', 'renomear_fase', 'renomear_fase']);
+    expect(audits.find((a) => a.capability === 'excluir_fase')).toMatchObject({ decision: 'approved' });
+    expect(audits.filter((a) => a.capability === 'renomear_fase').at(-1)).toMatchObject({ decision: 'rejected' });
+
+    // O histórico restaurado mostra quem fez o quê.
+    const snapshot = toSessionSnapshot({ id: 's', ...r4.result }, pod);
+    expect(snapshot.messages.map((m) => m.agentName).filter(Boolean)).toContain('Especialista em funil');
+    expect(snapshot.messages.flatMap((m) => m.tools.map((t) => t.title))).toContain('Criar funil');
+  });
+
+  it('delegar com ação inexistente vira erro para o orquestrador corrigir', async () => {
+    const model = scriptedModel(
+      [{ toolCalls: [{ name: 'delegar_tarefa', input: { objetivo: 'Apagar tudo agora', capacidades: ['apagar_tudo'] } }] }, { text: 'Não existe essa ação.' }],
+      'orq',
+    );
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog([]), model });
+    const { events, result } = await collect({ pod, ctx, message: 'apague tudo' });
+    expect(events.find((e) => e.type === 'tool.result')).toMatchObject({ status: 'error' });
+    expect(JSON.stringify(events.find((e) => e.type === 'tool.result'))).toContain('apagar_tudo');
+    expect(result.agents).toEqual([]);
+  });
+
+  it('uma nova mensagem do usuário encerra o plano anterior', async () => {
+    const executed: string[] = [];
+    const model = scriptedModel([{ text: 'ok' }], 'orq');
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog(executed), model });
+    const plan = { id: 'x', steps: [], remaining: { criar_funil: 5 }, covers: ['create' as const] };
+    const { result } = await collect({ pod, ctx, message: 'oi', plan });
+    expect(result.plan).toBeNull();
+  });
+
+  it('a busca respeita a política: o que é negado não aparece', async () => {
+    const model = scriptedModel([{ toolCalls: [{ name: 'buscar_capacidades', input: { consulta: 'excluir fase' } }] }, { text: 'ok' }], 'orq');
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog([]), model });
+    const { events } = await collect({ pod, ctx, message: 'excluir fase', policies: [[{ match: { kind: 'delete' }, mode: 'deny' }]] });
+    const output = JSON.stringify(events.find((e) => e.type === 'tool.result'));
+    expect(output).not.toContain('excluir_fase');
+  });
+});
+
+vi.setConfig({ testTimeout: 10_000 });
+
+describe('revisão da Fase B', () => {
+  /** Orquestrador propõe um plano com `steps`, é aprovado, delega `caps` e o especialista faz `workerCalls`. */
+  async function planFlow(tools: DolfinhosTool<any>[], steps: { descricao: string; capacidades: string[]; vezes?: number }[], workerCalls: { name: string; input: unknown }[], extra: { planCoversHighRisk?: boolean; policies?: Parameters<typeof collect>[0]['policies']; delegate?: string[] } = {}) {
+    const orq = scriptedModel(
+      [
+        { toolCalls: [{ name: 'propor_plano', input: { passos: steps } }] },
+        { toolCalls: [{ name: 'delegar_tarefa', input: { objetivo: 'Executar o plano aprovado', capacidades: extra.delegate ?? [...new Set(steps.flatMap((s) => s.capacidades))] } }] },
+        { text: 'fim' },
+      ],
+      'orq',
+    );
+    const worker = scriptedModel([{ toolCalls: workerCalls }, { toolCalls: [{ name: 'concluir_tarefa', input: { resumo: 'feito' } }] }], 'worker');
+    const pod = createOrchestrator({ name: 'p', capabilities: tools, model: orq, workerModel: worker, ...(extra.planCoversHighRisk ? { planCoversHighRisk: true } : {}) });
+    const first = await collect({ pod, ctx, message: 'vai', ...(extra.policies ? { policies: extra.policies } : {}) });
+    return collect({ pod, ctx, ...first.result, approval: { executionId: first.result.pending!.executionId, approved: true }, ...(extra.policies ? { policies: extra.policies } : {}) });
+  }
+  const tool = (name: string, meta: Record<string, unknown> = {}) =>
+    defineTool({ name, title: name, kind: 'update', tags: ['x'], description: name, parameters: z.object({ valor: z.number().optional() }), execute: () => ({ ok: name }), ...meta });
+
+  it('o plano não cobre piso, aprovação condicional, condição por valor nem risco alto', async () => {
+    const piso = await planFlow([tool('fixa', { requiresApproval: true })], [{ descricao: 'Passo do plano', capacidades: ['fixa'] }], [{ name: 'fixa', input: {} }]);
+    expect(piso.result.pending?.call.toolName).toBe('fixa');
+
+    const condicional = await planFlow(
+      [tool('mover', { requiresApproval: (i: unknown) => ((i as { valor?: number }).valor ?? 0) > 1000 })],
+      [{ descricao: 'Passo do plano', capacidades: ['mover'] }],
+      [{ name: 'mover', input: { valor: 999_999 } }],
+    );
+    expect(condicional.result.pending?.call.toolName).toBe('mover');
+
+    const porValor = await planFlow([tool('mover')], [{ descricao: 'Passo do plano', capacidades: ['mover'] }], [{ name: 'mover', input: { valor: 5_000_000 } }], {
+      policies: [[{ match: { capability: 'mover' }, mode: 'auto' }, { match: { capability: 'mover' }, mode: 'ask', whenInput: ({ input }) => ((input as { valor?: number }).valor ?? 0) > 1_000_000 }]],
+    });
+    expect(porValor.result.pending?.call.toolName).toBe('mover');
+
+    const alto = await planFlow([tool('perigosa', { risk: 'high' })], [{ descricao: 'Passo do plano', capacidades: ['perigosa'] }], [{ name: 'perigosa', input: {} }]);
+    expect(alto.result.pending?.call.toolName).toBe('perigosa');
+    const altoLiberado = await planFlow([tool('perigosa', { risk: 'high' })], [{ descricao: 'Passo do plano', capacidades: ['perigosa'] }], [{ name: 'perigosa', input: {} }], { planCoversHighRisk: true });
+    expect(altoLiberado.result.status).toBe('completed');
+  });
+
+  it('nome de ação que é chave do protótipo não é coberto por um plano que não a listou', async () => {
+    const r = await planFlow([tool('criar'), tool('constructor')], [{ descricao: 'Passo do plano', capacidades: ['criar'] }], [{ name: 'constructor', input: {} }], { delegate: ['criar', 'constructor'] });
+    expect(r.result.pending?.call.toolName).toBe('constructor');
+  });
+
+  it('recusar o plano descarta a delegação enfileirada no mesmo passo', async () => {
+    const orq = scriptedModel(
+      [
+        { toolCalls: [{ name: 'propor_plano', input: { passos: [{ descricao: 'Passo do plano', capacidades: ['criar_funil'] }] } }, { name: 'delegar_tarefa', input: { objetivo: 'Criar funil agora', capacidades: ['criar_funil'] } }] },
+        { text: 'Ok, não faço.' },
+      ],
+      'orq',
+    );
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog([]), model: orq });
+    const first = await collect({ pod, ctx, message: 'vai' });
+    const second = await collect({ pod, ctx, ...first.result, approval: { executionId: first.result.pending!.executionId, approved: false } });
+    expect(second.result.agents).toEqual([]);
+    expect(second.result.status).toBe('completed');
+  });
+
+  it('mensagem nova volta para o orquestrador, mesmo que um especialista tenha ficado ativo', async () => {
+    const orq = scriptedModel([{ text: 'Sou o orquestrador.' }], 'orq');
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog([]), model: orq });
+    const agents = [{ id: 'especialista-1', name: 'E', objective: 'antigo', capabilities: ['criar_funil'], parentId: 'orquestrador' }];
+    const { events } = await collect({ pod, ctx, message: 'outra coisa', activeAgentId: 'especialista-1', agents });
+    expect(events[0]).toMatchObject({ type: 'agent.active', agentId: 'orquestrador' });
+  });
+
+  it('um especialista por vez; nada roda depois do concluir no mesmo passo', async () => {
+    const executed: string[] = [];
+    const orq = scriptedModel(
+      [
+        {
+          toolCalls: [
+            { name: 'delegar_tarefa', input: { objetivo: 'Primeira tarefa aqui', capacidades: ['criar_funil'] } },
+            { name: 'delegar_tarefa', input: { objetivo: 'Segunda tarefa aqui', capacidades: ['criar_funil'] } },
+          ],
+        },
+        { text: 'fim' },
+      ],
+      'orq',
+    );
+    const worker = scriptedModel([{ toolCalls: [{ name: 'concluir_tarefa', input: { resumo: 'pronto' } }, { name: 'ver_funil', input: { id: 'x' } }] }], 'worker');
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog(executed), model: orq, workerModel: worker });
+    const { events, result } = await collect({ pod, ctx, message: 'vai' });
+    const delegations = events.filter((e) => e.type === 'tool.result' && e.toolName === 'delegar_tarefa');
+    expect(delegations.map((e) => (e as { status: string }).status)).toEqual(['success', 'error']);
+    expect(result.agents).toHaveLength(1);
+    expect(executed).toEqual([]); // ver_funil depois do concluir não rodou
+  });
+
+  it('a busca casa plurais e as ferramentas internas ignoram regras de leitura', async () => {
+    const entries: CatalogEntry[] = catalog([]).map((t) => ({ ...capabilityInfo(t), title: t.title!, description: t.description }));
+    expect(searchCatalog(entries, 'fases').map((e) => e.name)).toContain('renomear_fase');
+    expect(searchCatalog(entries, 'funis').map((e) => e.name)).toContain('criar_funil');
+
+    const model = scriptedModel([{ text: 'ok' }], 'orq');
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog([]), model });
+    await collect({ pod, ctx, message: 'oi', policies: [[{ match: { kind: 'read' }, mode: 'deny' }]] });
+    expect(model.doStreamCalls[0]!.tools!.map((t) => t.name).sort()).toEqual(['buscar_capacidades', 'delegar_tarefa', 'propor_plano']);
+  });
+});

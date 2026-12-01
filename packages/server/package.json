@@ -1,0 +1,56 @@
+{
+  "name": "@dolfinhos/server",
+  "version": "0.1.0",
+  "description": "Endpoint HTTP + SSE do Dolfinhos, com adaptadores para Fetch (Next.js, Hono) e Node (Express, Fastify, NestJS).",
+  "license": "MIT",
+  "keywords": [
+    "dolfinhos",
+    "ai",
+    "agents",
+    "sse",
+    "server",
+    "backend"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "clean": "rm -rf dist .turbo"
+  },
+  "dependencies": {
+    "@dolfinhos/core": "workspace:^"
+  },
+  "peerDependencies": {
+    "zod": "^3.25.76 || ^4.1.8"
+  },
+  "devDependencies": {
+    "ai": "^7.0.0",
+    "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

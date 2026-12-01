@@ -1,0 +1,33 @@
+{
+  "name": "@dolfinhos/cli",
+  "version": "0.1.0",
+  "description": "CLI do Dolfinhos: dolfinhos init e dolfinhos generate.",
+  "license": "MIT",
+  "keywords": [
+    "dolfinhos",
+    "cli",
+    "ai",
+    "agents",
+    "codegen"
+  ],
+  "type": "module",
+  "bin": {
+    "dolfinhos": "./dist/cli.js"
+  },
+  "main": "./dist/cli.js",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "clean": "rm -rf dist .turbo"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

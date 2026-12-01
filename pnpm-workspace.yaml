@@ -1,0 +1,8 @@
+packages:
+  - packages/*
+  - packages/adapters/*
+allowBuilds:
+  esbuild: true
+permissions:
+  ai:
+    skills: false

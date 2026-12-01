@@ -1,0 +1,74 @@
+export const NEST_CONFIG_TEMPLATE = `import { createOrchestrator, knowledgeTool, memoryPrompt, rememberTool, type FactSubjects } from '@dolfinhos/core';
+import {
+  createPostgresAdapter,
+  createPostgresAuditStore,
+  createPostgresFactStore,
+  createPostgresKnowledgeStore,
+  createPostgresSettingsStore,
+  createPostgresUsageStore,
+} from '@dolfinhos/db-postgres';
+import type { DolfinhosModuleOptions } from '@dolfinhos/nestjs';
+import { openai } from '@ai-sdk/openai'; // troque pelo provedor que você usa
+import pg from 'pg';
+
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 4 });
+const knowledge = createPostgresKnowledgeStore({ client: pool });
+const facts = createPostgresFactStore({ client: pool });
+
+// Sobre quem o assistente guarda memória: aqui, a própria pessoa (preferências de trabalho).
+const subjects: FactSubjects<any> = ({ ctx }) => (ctx.userId ? { eu: { type: 'user', id: String(ctx.userId) } } : {});
+
+/**
+ * Configuração do Dolfinhos. As capacidades vêm das rotas da aplicação;
+ * aqui você decide quem é o usuário, quais agentes existem e o que a IA pode
+ * fazer sozinha, o que pergunta e o que nunca faz.
+ */
+export const dolfinhosConfig: DolfinhosModuleOptions = {
+  // Quem está pedindo: leia o usuário que o seu guard de autenticação colocou na requisição.
+  context: (req) =>
+    req.user
+      ? {
+          actor: { type: 'user', id: req.user.id, tenantId: req.user.tenantId, roles: [req.user.role] },
+          tenantId: req.user.tenantId,
+          userId: req.user.id,
+        }
+      : null,
+
+  // Quem pode editar as regras da empresa e ver a auditoria.
+  canManage: (ctx) => Boolean((ctx.actor as { roles?: string[] }).roles?.includes('ADMIN')),
+
+  // Um orquestrador: consulta direto, propõe planos e cria especialistas para executar.
+  pod: ({ capabilities }) =>
+    createOrchestrator({
+      name: 'Assistente',
+      capabilities: [
+        ...capabilities,
+        knowledgeTool({ store: knowledge, audience: 'internal' }),
+        rememberTool({ store: facts, subjects }),
+      ],
+      orchestratorCapabilities: [{ kinds: ['read'] }, { names: ['lembrar'] }],
+      model: openai('gpt-4.1-mini'),
+      instructions: 'Você ajuda o usuário a usar a aplicação. Use as ferramentas para consultar e agir; não invente dados.',
+      systemPrompt: ({ ctx, screen }) => memoryPrompt({ store: facts, ctx, screen, subjects }),
+    }),
+
+  // Regras da aplicação. Padrão do toolkit: consultar é livre, o resto pergunta.
+  policies: [
+    { match: { capability: 'lembrar' }, mode: 'auto', description: 'Guardar uma preferência não precisa de aprovação.' },
+    // { match: { kind: 'delete', role: 'AGENT' }, mode: 'deny', final: true, reason: 'Só administradores excluem.' },
+  ],
+
+  memory: createPostgresAdapter({ client: pool, table: 'dolfinhos.sessions' }),
+  settings: createPostgresSettingsStore({ client: pool }),
+  audit: createPostgresAuditStore({ client: pool }),
+  knowledge,
+  facts,
+  usage: createPostgresUsageStore({ client: pool }),
+  // Preço por milhão de tokens, para a tela de custos e o limite mensal de cada empresa. Confira no seu provedor.
+  pricing: { currency: 'USD', models: { 'gpt-4.1-mini': { input: 0.4, output: 1.6 } } },
+
+  // Modelo usado pelo \`dolfinhos generate\` para escrever as descrições das ações.
+  describeModel: openai('gpt-4.1-mini'),
+  describeContext: 'Descreva a sua aplicação em uma frase.',
+};
+`;

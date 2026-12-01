@@ -1,0 +1,281 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+
+// Tipos do que as rotas `/dolfinhos/*` devolvem. Ficam aqui (e não importados do
+// core) para o frontend não precisar instalar o core nem o AI SDK.
+
+export type Mode = 'auto' | 'ask' | 'deny';
+export type Kind = 'read' | 'create' | 'update' | 'delete' | 'action' | 'send';
+export type Risk = 'low' | 'medium' | 'high';
+
+export interface Actor {
+  type: 'user' | 'service';
+  id: string;
+  name?: string;
+  roles?: string[];
+}
+
+export interface Rule {
+  id?: string;
+  description?: string;
+  match?: {
+    capability?: string | string[];
+    kind?: Kind | Kind[];
+    risk?: Risk | Risk[];
+    tag?: string | string[];
+    entity?: string | string[];
+    channel?: string | string[];
+    actorType?: 'user' | 'service';
+    role?: string | string[];
+  };
+  mode: Mode;
+  reason?: string;
+}
+
+export interface Automation {
+  id: string;
+  event: string;
+  instruction: string;
+  enabled?: boolean;
+  description?: string;
+}
+
+export interface Settings {
+  rules: Rule[];
+  instructions?: string;
+  automations?: Automation[];
+  budget?: { monthly: number };
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface Capability {
+  name: string;
+  title?: string;
+  description: string;
+  kind: Kind;
+  risk: Risk;
+  tags: string[];
+  entity?: string;
+}
+
+export interface EventInfo {
+  name: string;
+  description: string;
+}
+
+export interface PendingApproval {
+  executionId: string;
+  toolName: string;
+  title?: string;
+  summary?: string;
+  description?: string;
+  args: unknown;
+}
+
+export interface ApprovalItem {
+  sessionId: string;
+  pod: string;
+  actor: Actor | null;
+  channel: string | null;
+  meta: Record<string, unknown> | null;
+  pendingApproval: PendingApproval;
+  updatedAt: string;
+}
+
+export interface AuditRecord {
+  id: string;
+  at: string;
+  actor: Actor | null;
+  channel: string | null;
+  sessionId: string;
+  capability: string;
+  kind: Kind;
+  risk: Risk;
+  input: unknown;
+  decision: 'auto' | 'approved' | 'rejected' | 'denied' | 'failed';
+  rule?: string;
+  status: 'success' | 'error' | 'rejected' | 'denied';
+  error?: string;
+  decidedBy?: Actor;
+}
+
+export interface UsageTotals {
+  runs: number;
+  calls: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  cost: number;
+  unpricedCalls: number;
+}
+
+export interface UsageSummary {
+  total: UsageTotals;
+  byDay: Array<UsageTotals & { day: string }>;
+  byModel: Array<UsageTotals & { model: string }>;
+  byChannel: Array<UsageTotals & { channel: string }>;
+  currency: string | null;
+  budget: { monthly: number } | null;
+}
+
+export type Audience = 'all' | 'internal';
+
+export interface KnowledgeDoc {
+  id: string;
+  title: string;
+  content: string;
+  audience: Audience;
+  tags: string[];
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface KnowledgeHit {
+  docId: string;
+  title: string;
+  excerpt: string;
+  score: number;
+}
+
+export interface FactSubject {
+  type: string;
+  id: string;
+  label?: string;
+}
+
+export interface Fact {
+  id: string;
+  subject: FactSubject;
+  text: string;
+  createdAt: string;
+  createdBy: Actor | null;
+}
+
+export class StudioError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = 'StudioError';
+  }
+}
+
+export interface StudioClientOptions {
+  /** Endereço das rotas do Dolfinhos. Padrão: `/dolfinhos`. */
+  endpoint?: string;
+  /** Cabeçalhos de cada pedido (ex.: o token de login). */
+  headers?: () => Record<string, string> | Promise<Record<string, string>>;
+  fetch?: typeof fetch;
+}
+
+/** Chamadas às rotas de administração do Dolfinhos. */
+export function createStudioClient(options: StudioClientOptions = {}) {
+  const endpoint = (options.endpoint ?? '/dolfinhos').replace(/\/$/, '');
+  const doFetch = options.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
+
+  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    let res: Response;
+    try {
+      res = await doFetch(endpoint + path, {
+        method,
+        headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(await options.headers?.()) },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+    } catch {
+      throw new StudioError('Não foi possível falar com o servidor. Confira a conexão e tente de novo.', 0);
+    }
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const message = data?.error?.message ?? data?.message;
+      throw new StudioError(
+        typeof message === 'string' ? message : res.status === 403 ? 'Você não tem permissão para isso.' : `O servidor respondeu com erro ${res.status}.`,
+        res.status,
+      );
+    }
+    return data as T;
+  }
+
+  const q = (params: Record<string, string | undefined>) => {
+    const s = new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => !!e[1])).toString();
+    return s ? `?${s}` : '';
+  };
+
+  return {
+    settings: () => request<Settings>('GET', '/settings'),
+    saveSettings: (settings: Settings) => {
+      const { updatedAt: _a, updatedBy: _b, ...rest } = settings;
+      return request<Settings>('PUT', '/settings', rest);
+    },
+    capabilities: () => request<Capability[]>('GET', '/capabilities'),
+    events: () => request<EventInfo[]>('GET', '/events'),
+    approvals: () => request<ApprovalItem[]>('GET', '/approvals'),
+    decide: (item: ApprovalItem, approved: boolean, reason?: string) =>
+      request<{ status: string; text: string }>('POST', `/approvals/${encodeURIComponent(item.sessionId)}`, {
+        executionId: item.pendingApproval.executionId,
+        approved,
+        ...(reason ? { reason } : {}),
+      }),
+    audit: (params: { before?: string; limit?: number; sessionId?: string } = {}) =>
+      request<AuditRecord[]>('GET', `/audit${q({ before: params.before, limit: params.limit?.toString(), sessionId: params.sessionId })}`),
+    usage: (params: { from?: string; to?: string } = {}) => request<UsageSummary>('GET', `/usage${q(params)}`),
+    knowledge: () => request<KnowledgeDoc[]>('GET', '/knowledge'),
+    saveKnowledge: (doc: Partial<Pick<KnowledgeDoc, 'id'>> & Pick<KnowledgeDoc, 'title' | 'content' | 'audience'> & { tags?: string[] }) =>
+      request<KnowledgeDoc>('POST', '/knowledge', doc),
+    removeKnowledge: (id: string) => request<{ ok: true }>('DELETE', `/knowledge/${encodeURIComponent(id)}`),
+    searchKnowledge: (query: string, audience: Audience) => request<KnowledgeHit[]>('GET', `/knowledge/search${q({ q: query, audience })}`),
+    factSubjects: (type?: string) => request<Array<FactSubject & { count: number; lastAt: string }>>('GET', `/facts${q({ type })}`),
+    facts: (subject: Pick<FactSubject, 'type' | 'id'>) => request<Fact[]>('GET', `/facts${q({ type: subject.type, id: subject.id })}`),
+    forget: (id: string) => request<{ ok: true }>('DELETE', `/facts/${encodeURIComponent(id)}`),
+  };
+}
+
+export type StudioClient = ReturnType<typeof createStudioClient>;
+
+export interface StudioLabels {
+  /** Nome de cada canal nas telas (ex.: `{ bot: 'Bot de atendimento' }`). */
+  channels?: Record<string, string>;
+  /** Nome de cada tipo de pessoa na memória (ex.: `{ contact: 'Contato', user: 'Pessoa da equipe' }`). */
+  subjects?: Record<string, string>;
+  /** Link para abrir o que originou um pedido (ex.: a conversa do bot). */
+  approvalLink?: (item: ApprovalItem) => { href: string; label: string } | null;
+}
+
+interface StudioContextValue {
+  client: StudioClient;
+  labels: StudioLabels;
+  locale: string;
+  /** Navegação da aplicação (ex.: o `navigate` do roteador) para os links do Studio. */
+  navigate?: (href: string) => void;
+}
+
+const StudioContext = createContext<StudioContextValue | null>(null);
+export const StudioContextProvider = StudioContext.Provider;
+
+export function useStudio() {
+  const value = useContext(StudioContext);
+  if (!value) throw new Error('Use os componentes do Dolfinhos Studio dentro de <StudioProvider>.');
+  return value;
+}
+
+/** Carrega um recurso e recarrega sob demanda; ignora respostas de pedidos antigos. */
+export function useResource<T>(load: () => Promise<T>, deps: unknown[]) {
+  const [state, setState] = useState<{ data: T | null; error: string | null; loading: boolean }>({ data: null, error: null, loading: true });
+  const seq = useRef(0);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const run = useCallback(load, deps);
+  const reload = useCallback(async () => {
+    const id = ++seq.current;
+    setState((s) => ({ ...s, loading: true, error: null }));
+    try {
+      const data = await run();
+      if (id === seq.current) setState({ data, error: null, loading: false });
+    } catch (e) {
+      if (id === seq.current) setState((s) => ({ ...s, error: e instanceof Error ? e.message : String(e), loading: false }));
+    }
+  }, [run]);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+  return { ...state, reload, setData: (data: T) => setState((s) => ({ ...s, data })) };
+}

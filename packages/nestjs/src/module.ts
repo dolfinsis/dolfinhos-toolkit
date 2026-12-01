@@ -1,0 +1,590 @@
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import type { Actor, DolfinhosTool, FactStore, FactSubject, KnowledgeStore, MemoryAdapter, Pod, PolicyRule, Pricing, SettingsStore, AuditStore, UsageStore } from '@dolfinhos/core';
+import { createDolfinhos, sendNodeResponse, SettingsValidationError, type Dolfinhos, type RunFinishedInfo, type TriggerDefinition } from '@dolfinhos/server';
+import {
+  Body,
+  type CanActivate,
+  Controller,
+  Delete,
+  Get,
+  Inject,
+  Injectable,
+  Module,
+  Param,
+  type DynamicModule,
+  type OnApplicationBootstrap,
+  Post,
+  Put,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import { DiscoveryModule, DiscoveryService, MetadataScanner, ModuleRef } from '@nestjs/core';
+import type { LanguageModel } from 'ai';
+import { buildCapabilities, createApiCaller, type ApiCaller, type CapabilityOverride, type DiscoveredCapability, type NestDolfinhosContext } from './capabilities.js';
+import { AiIgnore } from './decorators.js';
+import { describeCapabilities } from './describe.js';
+import { discoverRoutes, type RouteInfo } from './discovery.js';
+import { z } from 'zod';
+
+export const DOLFINHOS_OPTIONS = Symbol('DOLFINHOS_OPTIONS');
+
+export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = NestDolfinhosContext> {
+  /**
+   * Monta o contexto seguro a partir da requisição já autenticada pela
+   * aplicação (`null` responde 401). Deve trazer `actor` e, se houver,
+   * `tenantId`/`userId`.
+   */
+  context: (request: any) => TCtx | null | Promise<TCtx | null>;
+  /** Monta os agentes a partir das capacidades descobertas. */
+  pod: (args: PodFactoryArgs<TCtx>) => Pod<TCtx>;
+  /** Outros pods (ex.: o bot de atendimento), por nome. */
+  pods?: (args: PodFactoryArgs<TCtx>) => Record<string, Pod<TCtx>>;
+  /**
+   * Contexto de um ator de serviço (bot, automação), com as credenciais com
+   * que ele chama a API. Necessário para a caixa de aprovações e os eventos.
+   */
+  serviceContext?: (args: {
+    tenantId: string | null;
+    actor: Actor;
+    channel: string;
+    meta?: Record<string, unknown> | null;
+    moduleRef: ModuleRef;
+  }) => TCtx | Promise<TCtx>;
+  /** Chamado ao fim de toda execução (ex.: mandar ao cliente a resposta aprovada na caixa). */
+  onRunFinished?: (info: RunFinishedInfo<TCtx> & { moduleRef: ModuleRef }) => void | Promise<void>;
+  /** Eventos que a aplicação emite (`DolfinhosService.emit`). */
+  events?: Record<string, { description: string }>;
+  /** Gatilhos fixos da aplicação. */
+  triggers?: TriggerDefinition[];
+  /** Quem decide os pedidos da caixa de aprovações. Padrão: `canManage`. */
+  canApprove?: (ctx: TCtx) => boolean;
+  memory: MemoryAdapter;
+  settings?: SettingsStore;
+  audit?: AuditStore;
+  auditReads?: boolean;
+  /** Uso de tokens e custos (rota `GET /dolfinhos/usage` e limite mensal por empresa). */
+  usage?: UsageStore;
+  pricing?: Pricing;
+  /** Base de conhecimento (rotas `/dolfinhos/knowledge`). */
+  knowledge?: KnowledgeStore;
+  /** Memória de fatos (rotas `/dolfinhos/facts`). */
+  facts?: FactStore;
+  /**
+   * Como a memória chama a própria pessoa que está no painel, para ela ver e
+   * apagar as preferências dela. Padrão: `{ type: 'user', id: actor.id }`.
+   */
+  selfSubject?: (ctx: TCtx) => Pick<FactSubject, 'type' | 'id'> | null;
+  /** Regras de autonomia da aplicação (ficam abaixo das regras finais e acima dos padrões). */
+  policies?: PolicyRule<TCtx>[];
+  /** Quem pode ver e editar as configurações da empresa e a auditoria. Padrão: ninguém. */
+  canManage?: (ctx: TCtx) => boolean;
+  /** Cabeçalhos da requisição repassados nas chamadas à API como o usuário. Padrão: authorization e cookie. */
+  forwardHeaders?: string[];
+  /** Endereço da própria API para as chamadas internas. Padrão: `http://127.0.0.1:${PORT ?? 3000}`. */
+  apiUrl?: string;
+  /** Prefixo global da aplicação (`app.setGlobalPrefix`). */
+  globalPrefix?: string;
+  /** Rota do Dolfinhos. Padrão: `dolfinhos`. `false` não registra rotas (uso só pelo serviço). */
+  path?: string | false;
+  /** Guards extras para as rotas do Dolfinhos, se a aplicação não tiver guard global. */
+  guards?: Array<CanActivate | Function>;
+  /** Arquivo gerado por `dolfinhos generate`. Padrão: `dolfinhos.capabilities.json` no diretório atual. */
+  capabilitiesFile?: string | false;
+  /** Ajustes por capacidade, por cima do arquivo gerado. */
+  overrides?: Record<string, CapabilityOverride>;
+  /** Rotas públicas são ignoradas; troque a detecção se a aplicação marcar de outro jeito. */
+  isPublic?: (metadataKeys: unknown[]) => boolean;
+  /** Só expõe as rotas aceitas (modo lista permitida). Padrão: todas as autenticadas. */
+  include?: (route: RouteInfo) => boolean;
+  /** Versionamento por URI da aplicação. */
+  uriVersioning?: { prefix?: string; defaultVersion?: string };
+  /**
+   * Quem pode pedir descrições ao modelo (`dolfinhos generate`), que custa
+   * chamadas de IA. Padrão: quem passa no `canManage`, fora de produção.
+   */
+  canDescribe?: (ctx: TCtx) => boolean;
+  /** Modelo usado pelo `dolfinhos generate` para escrever títulos e descrições. */
+  describeModel?: LanguageModel;
+  /** Uma frase sobre a aplicação, para o gerador escrever no vocabulário certo. */
+  describeContext?: string;
+  /** Roda o `migrate()` dos armazenamentos ao subir. Padrão: true. */
+  migrate?: boolean;
+  owner?: (ctx: TCtx) => { tenantId: string | null; userId: string | null };
+  allowAnonymousSessions?: boolean;
+  onError?: (error: unknown) => void;
+}
+
+export interface PodFactoryArgs<TCtx extends NestDolfinhosContext> {
+  capabilities: DolfinhosTool<TCtx>[];
+  call: ApiCaller;
+  /** Para pegar serviços da aplicação (`moduleRef.get(Servico, { strict: false })`). */
+  moduleRef: ModuleRef;
+}
+
+/**
+ * A camada de IA da aplicação, injetável em qualquer lugar:
+ * `constructor(private readonly ai: DolfinhosService) {}` e depois
+ * `this.ai.client.task({ ctx, instruction })`.
+ */
+@Injectable()
+export class DolfinhosService implements OnApplicationBootstrap {
+  private dolfinhos?: Dolfinhos<NestDolfinhosContext>;
+  /** Capacidades descobertas na inicialização. */
+  capabilities: DiscoveredCapability[] = [];
+  /** Chama a própria API como o ator do contexto (útil para montar contexto de tela, por exemplo). */
+  readonly call: ApiCaller;
+
+  constructor(
+    @Inject(DOLFINHOS_OPTIONS) private readonly options: DolfinhosModuleOptions,
+    @Inject(DiscoveryService) private readonly discovery: DiscoveryService,
+    @Inject(MetadataScanner) private readonly scanner: MetadataScanner,
+    @Inject(ModuleRef) private readonly moduleRef: ModuleRef,
+  ) {
+    this.call = createApiCaller(() => options.apiUrl ?? `http://127.0.0.1:${process.env.PORT ?? 3000}`);
+  }
+
+  async onApplicationBootstrap() {
+    const options = this.options;
+    const warn = (message: string) => console.warn(`[dolfinhos] ${message}`);
+    const fromFile = await loadCapabilitiesFile(options.capabilitiesFile, warn);
+    const routes = discoverRoutes(this.discovery, this.scanner, {
+      ...(options.globalPrefix ? { globalPrefix: options.globalPrefix } : {}),
+      ...(options.isPublic ? { isPublic: options.isPublic } : {}),
+      ...(options.include ? { include: options.include } : {}),
+      ...(options.uriVersioning ? { uriVersioning: options.uriVersioning } : {}),
+      warn,
+    });
+    this.capabilities = buildCapabilities(routes, { call: this.call, fileOverrides: fromFile, ...(options.overrides ? { overrides: options.overrides } : {}), warn });
+    const factoryArgs = { capabilities: this.capabilities.map((c) => c.tool), call: this.call, moduleRef: this.moduleRef };
+    const pod = options.pod(factoryArgs);
+    const pods = options.pods?.(factoryArgs);
+    // Nomes conhecidos: rotas descobertas e as tools próprias dos agentes de todos os pods.
+    const known = new Set(this.capabilities.map((c) => c.name));
+    for (const p of [pod, ...Object.values(pods ?? {})]) for (const agent of p.agents.values()) for (const t of agent.tools ?? []) known.add(t.name);
+    warnUnknownCapabilities(options.policies ?? [], known);
+    const moduleRef = this.moduleRef;
+    const { serviceContext, onRunFinished } = options;
+    this.dolfinhos = createDolfinhos({
+      pod,
+      ...(pods ? { pods } : {}),
+      ...(serviceContext
+        ? {
+            // Bots e automações chamam a API com as credenciais que a aplicação dá ao ator de serviço.
+            serviceContext: async (args: { tenantId: string | null; actor: Actor; channel: string; meta?: Record<string, unknown> | null }) => ({
+              channel: args.channel,
+              ...(await serviceContext({ ...args, moduleRef })),
+            }),
+          }
+        : {}),
+      ...(onRunFinished ? { onRunFinished: (info: RunFinishedInfo<NestDolfinhosContext>) => onRunFinished({ ...info, moduleRef }) } : {}),
+      ...(options.events ? { events: options.events } : {}),
+      ...(options.triggers ? { triggers: options.triggers } : {}),
+      memory: options.memory,
+      ...(options.settings ? { settings: options.settings } : {}),
+      ...(options.audit ? { audit: options.audit } : {}),
+      ...(options.usage ? { usage: options.usage } : {}),
+      ...(options.knowledge ? { knowledge: options.knowledge } : {}),
+      ...(options.facts ? { facts: options.facts } : {}),
+      ...(options.pricing ? { pricing: options.pricing } : {}),
+      ...(options.policies ? { policies: options.policies } : {}),
+      ...(options.auditReads ? { auditReads: true } : {}),
+      ...(options.owner ? { owner: options.owner } : {}),
+      ...(options.allowAnonymousSessions ? { allowAnonymousSessions: true } : {}),
+      ...(options.onError ? { onError: options.onError } : {}),
+    });
+    if (options.migrate !== false) {
+      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts]) {
+        const migrate = (store as { migrate?: () => Promise<void> } | undefined)?.migrate;
+        if (migrate) await migrate.call(store).catch((e: unknown) => options.onError?.(e));
+      }
+    }
+  }
+
+  /** O cliente do Dolfinhos (chat, approve, task, settings, audit...). */
+  get client(): Dolfinhos<NestDolfinhosContext> {
+    if (!this.dolfinhos) throw new Error('Dolfinhos ainda não iniciou: use depois do bootstrap da aplicação.');
+    return this.dolfinhos;
+  }
+
+  /** Contexto seguro de uma requisição HTTP autenticada, com as credenciais para agir como o usuário. */
+  async contextFromRequest(request: { headers: Record<string, string | string[] | undefined> }): Promise<NestDolfinhosContext | null> {
+    const ctx = await this.options.context(request);
+    if (!ctx) return null;
+    const credentials: Record<string, string> = {};
+    for (const name of this.options.forwardHeaders ?? ['authorization', 'cookie']) {
+      const value = request.headers[name];
+      if (typeof value === 'string') credentials[name] = value;
+    }
+    return { channel: 'app', ...ctx, credentials: { ...credentials, ...ctx.credentials } };
+  }
+
+  canManage(ctx: NestDolfinhosContext) {
+    return this.options.canManage?.(ctx) ?? false;
+  }
+
+  /** A própria pessoa como assunto da memória (preferências dela). */
+  selfSubject(ctx: NestDolfinhosContext) {
+    if (this.options.selfSubject) return this.options.selfSubject(ctx);
+    const actor = ctx.actor as Actor | undefined;
+    return actor?.type === 'user' ? { type: 'user', id: actor.id } : null;
+  }
+
+  canApprove(ctx: NestDolfinhosContext) {
+    return this.options.canApprove ? this.options.canApprove(ctx) : this.canManage(ctx);
+  }
+
+  /**
+   * Avisa que um evento aconteceu e segue sem esperar: os gatilhos e as
+   * automações rodam em segundo plano, e erros vão para `onError`.
+   */
+  emit(event: string, args: { tenantId: string | null; payload: Record<string, unknown> }) {
+    void Promise.resolve()
+      .then(() => this.client.emit(event, args))
+      .catch((error: unknown) => {
+        if (this.options.onError) this.options.onError(error);
+        else console.error('[dolfinhos] evento', event, error);
+      });
+  }
+
+  canDescribe(ctx: NestDolfinhosContext) {
+    if (this.options.canDescribe) return this.options.canDescribe(ctx);
+    return process.env.NODE_ENV !== 'production' && this.canManage(ctx);
+  }
+
+  /** Títulos e descrições propostos pelo modelo (usado pelo `dolfinhos generate`). */
+  async describe(names?: string[]) {
+    if (!this.options.describeModel) throw new Error('Configure `describeModel` no DolfinhosModule para gerar descrições.');
+    const selected = names?.length ? this.capabilities.filter((c) => names.includes(c.name)) : this.capabilities;
+    return describeCapabilities(selected, this.options.describeModel, {
+      ...(this.options.describeContext ? { context: this.options.describeContext } : {}),
+    });
+  }
+}
+
+/** Nome de capacidade digitado errado numa política faria a regra nunca valer: avisa ao subir. */
+function warnUnknownCapabilities(policies: PolicyRule<any>[], known: Set<string>) {
+  const unknown = new Set<string>();
+  for (const rule of policies) {
+    const names = rule.match?.capability;
+    for (const name of Array.isArray(names) ? names : names ? [names] : []) {
+      if (!name.endsWith('*') && !known.has(name)) unknown.add(name);
+    }
+  }
+  if (unknown.size) console.warn(`[dolfinhos] Políticas citam capacidades que não existem: ${[...unknown].join(', ')}`);
+}
+
+const overrideSchema = z
+  .object({
+    title: z.string().max(120).optional(),
+    description: z.string().max(2000).optional(),
+    kind: z.enum(['read', 'create', 'update', 'delete', 'action', 'send']).optional(),
+    risk: z.enum(['low', 'medium', 'high']).optional(),
+    tags: z.array(z.string().max(60)).max(20).optional(),
+    entity: z.string().max(60).optional(),
+    ignore: z.boolean().optional(),
+  })
+  .strict();
+const fileSchema = z.record(z.string(), overrideSchema);
+
+/**
+ * Lê o arquivo gerado. Falha fechado: arquivo indicado que não existe, JSON
+ * quebrado ou formato inválido impedem a subida, porque perder os `ignore`
+ * exporia à IA ações que o time escondeu. Só a ausência do arquivo padrão
+ * (antes do primeiro `generate`) é tolerada, com aviso.
+ */
+export async function loadCapabilitiesFile(file: string | false | undefined, warn: (m: string) => void): Promise<Record<string, CapabilityOverride>> {
+  if (file === false) return {};
+  const path = resolve(file ?? 'dolfinhos.capabilities.json');
+  let text: string;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if (file === undefined && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+      warn(`Sem ${path}: rode "dolfinhos generate" para títulos e descrições legíveis.`);
+      return {};
+    }
+    throw new Error(`Dolfinhos: não consegui ler ${path}: ${(error as Error).message}`);
+  }
+  const parsed = fileSchema.safeParse(JSON.parse(text));
+  if (!parsed.success) throw new Error(`Dolfinhos: ${path} inválido: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
+  return parsed.data as Record<string, CapabilityOverride>;
+}
+
+type NodeResponse = Parameters<typeof sendNodeResponse>[0];
+const nodeResponse = (res: unknown) => ((res as { raw?: NodeResponse }).raw ?? res) as NodeResponse;
+
+function json(res: unknown, status: number, body: unknown) {
+  const out = nodeResponse(res);
+  out.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  out.end(JSON.stringify(body));
+}
+
+const UNAUTHORIZED = { error: { code: 'unauthorized', message: 'Não autenticado.' } };
+const FORBIDDEN = { error: { code: 'forbidden', message: 'Só quem administra a empresa pode fazer isso.' } };
+
+function createController(path: string, guards: Array<CanActivate | Function>) {
+  @AiIgnore()
+  @Controller(path)
+  @UseGuards(...guards)
+  class DolfinhosController {
+    constructor(@Inject(DolfinhosService) private readonly service: DolfinhosService) {}
+
+    /** Painel: nova mensagem ou decisão de aprovação, respondida em SSE. */
+    @Post()
+    async chat(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      await sendNodeResponse(nodeResponse(res), await this.service.client.handle({ body, ctx }));
+    }
+
+    /** Histórico de uma sessão, para restaurar o painel. */
+    @Get()
+    async history(@Req() req: any, @Res() res: unknown, @Query('sessionId') sessionId: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!sessionId) return json(res, 400, { error: { code: 'bad_request', message: 'Informe sessionId.' } });
+      await sendNodeResponse(nodeResponse(res), await this.service.client.history({ sessionId, ctx }));
+    }
+
+    /** Catálogo descoberto, com o que a política decide para quem pergunta. */
+    @Get('capabilities')
+    async capabilities(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      const info = new Map(this.service.client.capabilities().map((c) => [c.name, c]));
+      json(
+        res,
+        200,
+        this.service.capabilities.map(({ name, route }) => ({ ...info.get(name), http: `${route.method} ${route.path}`, handler: `${route.controller}.${route.handler}` })),
+      );
+    }
+
+    /** Títulos e descrições propostos pelo modelo, para o `dolfinhos generate` gravar. */
+    @Post('capabilities/describe')
+    async describe(@Req() req: any, @Res() res: unknown, @Body() body: { names?: string[] } | undefined) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canDescribe(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.describe(Array.isArray(body?.names) ? body.names : undefined));
+      } catch (error) {
+        json(res, 400, { error: { code: 'bad_request', message: error instanceof Error ? error.message : String(error) } });
+      }
+    }
+
+    /** Regras e preferências da empresa de quem pergunta. */
+    @Get('settings')
+    async getSettings(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(res, 200, await this.service.client.settings.get(this.service.client.tenantOf(ctx)));
+    }
+
+    @Put('settings')
+    async putSettings(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.settings.set(this.service.client.tenantOf(ctx), body, actorId(ctx)));
+      } catch (error) {
+        if (error instanceof SettingsValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    /** Pedidos de bots e automações esperando alguém da equipe. */
+    @Get('approvals')
+    async approvals(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canApprove(ctx)) return json(res, 403, FORBIDDEN);
+      json(res, 200, await this.service.client.approvals.list({ tenantId: this.service.client.tenantOf(ctx) }));
+    }
+
+    @Post('approvals/:sessionId')
+    async decide(@Req() req: any, @Res() res: unknown, @Param('sessionId') sessionId: string, @Body() body: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canApprove(ctx) || !ctx.actor) return json(res, 403, FORBIDDEN);
+      const parsed = decisionSchema.safeParse(body);
+      if (!parsed.success || !sessionId || sessionId.length > 200) {
+        return json(res, 400, { error: { code: 'bad_request', message: 'Envie executionId e approved.' } });
+      }
+      const result = await this.service.client.approvals.decide({
+        tenantId: this.service.client.tenantOf(ctx),
+        sessionId,
+        executionId: parsed.data.executionId,
+        approved: parsed.data.approved,
+        ...(parsed.data.reason ? { reason: parsed.data.reason } : {}),
+        decidedBy: ctx.actor as Actor,
+      });
+      const { events: _events, ...summary } = result;
+      if (result.error?.code === 'approval_not_found') return json(res, 404, { error: result.error });
+      if (result.error?.code === 'conflict') return json(res, 409, { error: result.error });
+      if (result.error?.code === 'session_not_found') return json(res, 410, { error: result.error });
+      json(res, 200, summary);
+    }
+
+    /** Eventos que a aplicação emite, para a tela de automações. */
+    @Get('events')
+    async events(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(res, 200, this.service.client.events());
+    }
+
+    /** Documentos da base de conhecimento. */
+    @Get('knowledge')
+    async knowledgeList(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(res, 200, await this.service.client.knowledge.list(this.service.client.tenantOf(ctx)));
+    }
+
+    /** Testa a busca como o assistente (`audience=internal`) ou o bot de cliente (`all`) a veriam. */
+    @Get('knowledge/search')
+    async knowledgeSearch(@Req() req: any, @Res() res: unknown, @Query('q') q?: string, @Query('audience') audience?: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      if (!q?.trim()) return json(res, 400, { error: { code: 'bad_request', message: 'Informe q.' } });
+      json(res, 200, await this.service.client.knowledge.search(this.service.client.tenantOf(ctx), q, audience === 'all' ? 'all' : 'internal'));
+    }
+
+    @Post('knowledge')
+    async knowledgeSave(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.knowledge.save(this.service.client.tenantOf(ctx), body, actorId(ctx)));
+      } catch (error) {
+        if (error instanceof SettingsValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    @Delete('knowledge/:id')
+    async knowledgeRemove(@Req() req: any, @Res() res: unknown, @Param('id') id: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      await this.service.client.knowledge.remove(this.service.client.tenantOf(ctx), id);
+      json(res, 200, { ok: true });
+    }
+
+    /**
+     * Memória. Sem `id`: de quem há fatos (só quem administra). Com `type` e
+     * `id`: os fatos dessa pessoa; cada um vê os próprios (`type=user` e o seu id).
+     */
+    @Get('facts')
+    async facts(@Req() req: any, @Res() res: unknown, @Query('type') type?: string, @Query('id') id?: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      const tenantId = this.service.client.tenantOf(ctx);
+      const self = this.service.selfSubject(ctx);
+      if (type && id) {
+        const subject = { type: type.slice(0, 40), id: id.slice(0, 200) };
+        const own = !!self && self.type === subject.type && self.id === subject.id;
+        if (!own && !this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+        return json(res, 200, await this.service.client.facts.list({ tenantId, subject }));
+      }
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(res, 200, await this.service.client.facts.subjects({ tenantId, ...(type ? { type: type.slice(0, 40) } : {}) }));
+    }
+
+    @Delete('facts/:id')
+    async forget(@Req() req: any, @Res() res: unknown, @Param('id') id: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      const tenantId = this.service.client.tenantOf(ctx);
+      const fact = await this.service.client.facts.get(tenantId, id);
+      if (!fact) return json(res, 404, { error: { code: 'not_found', message: 'Este fato não existe mais.' } });
+      const self = this.service.selfSubject(ctx);
+      const own = !!self && fact.subject.type === self.type && fact.subject.id === self.id;
+      if (!own && !this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      await this.service.client.facts.remove(tenantId, id);
+      json(res, 200, { ok: true });
+    }
+
+    /** Uso e custo de IA da empresa. Padrão: o mês atual. */
+    @Get('usage')
+    async usage(@Req() req: any, @Res() res: unknown, @Query('from') from?: string, @Query('to') to?: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      const query = usageQuerySchema.safeParse({ from, to });
+      if (!query.success) return json(res, 400, { error: { code: 'bad_request', message: 'Use from e to como datas ISO.' } });
+      const now = new Date();
+      json(
+        res,
+        200,
+        await this.service.client.usage.summary({
+          tenantId: this.service.client.tenantOf(ctx),
+          from: query.data.from ?? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString(),
+          to: query.data.to ?? new Date(now.getTime() + 60_000).toISOString(),
+        }),
+      );
+    }
+
+    /** Registro de auditoria da empresa, mais recente primeiro. */
+    @Get('audit')
+    async audit(@Req() req: any, @Res() res: unknown, @Query('before') before?: string, @Query('limit') limit?: string, @Query('sessionId') sessionId?: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      const query = auditQuerySchema.safeParse({ before, limit, sessionId });
+      if (!query.success) return json(res, 400, { error: { code: 'bad_request', message: 'Use limit entre 1 e 500 e before como data ISO.' } });
+      json(
+        res,
+        200,
+        await this.service.client.audit.list({
+          tenantId: this.service.client.tenantOf(ctx),
+          ...(query.data.before ? { before: query.data.before } : {}),
+          ...(query.data.sessionId ? { sessionId: query.data.sessionId } : {}),
+          ...(query.data.limit ? { limit: query.data.limit } : {}),
+        }),
+      );
+    }
+  }
+  return DolfinhosController;
+}
+
+const usageQuerySchema = z.object({
+  from: z.iso.datetime({ offset: true }).optional(),
+  to: z.iso.datetime({ offset: true }).optional(),
+});
+const decisionSchema = z.object({
+  executionId: z.string().min(1).max(128),
+  approved: z.boolean(),
+  reason: z.string().max(500).optional(),
+});
+const auditQuerySchema = z.object({
+  before: z.iso.datetime({ offset: true }).optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  sessionId: z.string().max(128).optional(),
+});
+const actorId = (ctx: NestDolfinhosContext) => (ctx.actor as { id?: string } | undefined)?.id;
+
+@Module({})
+export class DolfinhosModule {
+  /** Registra o Dolfinhos na aplicação: descobre as rotas e expõe o serviço e as rotas do painel. */
+  static forRoot<TCtx extends NestDolfinhosContext>(options: DolfinhosModuleOptions<TCtx>): DynamicModule {
+    return {
+      module: DolfinhosModule,
+      global: true,
+      imports: [DiscoveryModule],
+      providers: [{ provide: DOLFINHOS_OPTIONS, useValue: options }, DolfinhosService],
+      exports: [DolfinhosService],
+      controllers: options.path === false ? [] : [createController(options.path ?? 'dolfinhos', options.guards ?? [])],
+    };
+  }
+}

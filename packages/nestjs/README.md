@@ -1,0 +1,18 @@
+# @dolfinhos/nestjs
+
+Coloca o Dolfinhos numa aplicação NestJS. O módulo lê as rotas autenticadas e transforma cada uma numa ação que a IA pode usar, chamada como o próprio usuário (com as mesmas permissões). Expõe `/dolfinhos` para o painel e as rotas de administração (regras, aprovações, conhecimento, memória, custos, auditoria).
+
+```bash
+npm install @dolfinhos/nestjs @dolfinhos/core @dolfinhos/server ai zod
+npx dolfinhos init     # cria src/dolfinhos/dolfinhos.config.ts
+npx dolfinhos generate # títulos e descrições das ações
+```
+
+```ts
+@Module({ imports: [DolfinhosModule.forRoot(dolfinhosConfig)] })
+export class AppModule {}
+```
+
+Em qualquer serviço: `constructor(private readonly ai: DolfinhosService) {}` e `this.ai.client.task({ ctx, instruction })`.
+
+Licença MIT.
