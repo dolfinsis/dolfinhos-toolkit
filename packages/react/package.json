@@ -11,6 +11,15 @@
     "agents",
     "sse"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dolfinsis/dolfinhos-toolkit.git",
+    "directory": "packages/react"
+  },
+  "homepage": "https://github.com/dolfinsis/dolfinhos-toolkit/tree/main/packages/react#readme",
+  "bugs": {
+    "url": "https://github.com/dolfinsis/dolfinhos-toolkit/issues"
+  },
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.cjs",

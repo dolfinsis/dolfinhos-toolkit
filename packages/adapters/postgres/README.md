@@ -18,4 +18,4 @@ const usage = createPostgresUsageStore({ client: pool });
 
 Cada armazenamento tem `migrate()` (o módulo NestJS chama ao subir). Para rodar na sua ferramenta de migração, use `createSessionsTableSQL`, `createGovernanceTablesSQL`, `createUsageTableSQL` e `createKnowledgeTablesSQL`.
 
-Licença MIT.
+Documentação completa no [repositório do Dolfinhos Toolkit](https://github.com/dolfinsis/dolfinhos-toolkit). Licença MIT.

@@ -11,6 +11,15 @@
     "agents",
     "approvals"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dolfinsis/dolfinhos-toolkit.git",
+    "directory": "packages/studio"
+  },
+  "homepage": "https://github.com/dolfinsis/dolfinhos-toolkit/tree/main/packages/studio#readme",
+  "bugs": {
+    "url": "https://github.com/dolfinsis/dolfinhos-toolkit/issues"
+  },
   "type": "module",
   "sideEffects": [
     "*.css"

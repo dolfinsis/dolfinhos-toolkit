@@ -10,6 +10,15 @@
     "agents",
     "codegen"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dolfinsis/dolfinhos-toolkit.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/dolfinsis/dolfinhos-toolkit/tree/main/packages/cli#readme",
+  "bugs": {
+    "url": "https://github.com/dolfinsis/dolfinhos-toolkit/issues"
+  },
   "type": "module",
   "bin": {
     "dolfinhos": "./dist/cli.js"

@@ -15,4 +15,4 @@ export class AppModule {}
 
 Em qualquer serviço: `constructor(private readonly ai: DolfinhosService) {}` e `this.ai.client.task({ ctx, instruction })`.
 
-Licença MIT.
+Documentação completa no [repositório do Dolfinhos Toolkit](https://github.com/dolfinsis/dolfinhos-toolkit). Licença MIT.

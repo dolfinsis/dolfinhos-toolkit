@@ -20,4 +20,4 @@ const resultado = await ai.chat({ ctx, message: 'Quais negócios estão parados?
 
 Armazenamentos em memória vêm no `@dolfinhos/core`; para produção, `@dolfinhos/db-postgres`.
 
-Licença MIT.
+Documentação completa no [repositório do Dolfinhos Toolkit](https://github.com/dolfinsis/dolfinhos-toolkit). Licença MIT.

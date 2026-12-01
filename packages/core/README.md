@@ -24,4 +24,4 @@ const pod = createOrchestrator({ name: 'Assistente', capabilities: [criarContato
 
 Ações que mudam dados pedem aprovação por padrão. Para servir o pod por HTTP use `@dolfinhos/server`; em NestJS, `@dolfinhos/nestjs` descobre as rotas da aplicação sozinho.
 
-Licença MIT.
+Documentação completa no [repositório do Dolfinhos Toolkit](https://github.com/dolfinsis/dolfinhos-toolkit). Licença MIT.

@@ -14,4 +14,4 @@ npm install @dolfinhos/react
 const { messages, pendingApproval, sendMessage, approveAction, rejectAction } = useDolfinhos();
 ```
 
-Licença MIT.
+Documentação completa no [repositório do Dolfinhos Toolkit](https://github.com/dolfinsis/dolfinhos-toolkit). Licença MIT.
