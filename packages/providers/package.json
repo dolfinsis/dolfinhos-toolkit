@@ -1,0 +1,67 @@
+{
+  "name": "@dolfinhos/providers",
+  "version": "0.3.0",
+  "description": "Provedores de IA prontos para o Dolfinhos: DeepSeek, Claude (Anthropic) e ChatGPT (OpenAI), com teste de chave e lista de modelos.",
+  "license": "MIT",
+  "keywords": [
+    "dolfinhos",
+    "ai",
+    "llm",
+    "deepseek",
+    "anthropic",
+    "claude",
+    "openai",
+    "chatgpt"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dolfinsis/dolfinhos-toolkit.git",
+    "directory": "packages/providers"
+  },
+  "homepage": "https://github.com/dolfinsis/dolfinhos-toolkit/tree/main/packages/providers#readme",
+  "bugs": {
+    "url": "https://github.com/dolfinsis/dolfinhos-toolkit/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "clean": "rm -rf dist .turbo"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.113",
+    "@ai-sdk/deepseek": "^3.0.92",
+    "@ai-sdk/openai": "^4.0.127",
+    "@dolfinhos/core": "workspace:^"
+  },
+  "devDependencies": {
+    "ai": "^7.0.0",
+    "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

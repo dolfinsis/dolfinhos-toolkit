@@ -17,7 +17,13 @@ import {
   type PendingApprovalView,
   API_KEY_PATTERN,
   costOf,
+  ModelConfigError,
+  patchSettings,
   priceOf,
+  redactSecrets,
+  type ActiveModels,
+  type ModelRouter,
+  type TenantModelConfig,
   type CredentialInfo,
   type CredentialStore,
   type Fact,
@@ -120,7 +126,8 @@ export interface DolfinhosConfig<TCtx extends object = ServerContext> {
    */
   credentials?: {
     store: CredentialStore;
-    providers: Record<
+    /** Padrão: os provedores de `models`, com o teste de chave de cada um. */
+    providers?: Record<
       string,
       {
         label: string;
@@ -132,7 +139,11 @@ export interface DolfinhosConfig<TCtx extends object = ServerContext> {
     >;
     /** Testes de chave por empresa a cada 10 minutos (evita usar a tela para testar chaves roubadas). Padrão: 10. */
     maxAttempts?: number;
+    /** O que acontece com a empresa sem chave, para todos os provedores (mostrado na tela). */
+    whenMissing?: string;
   };
+  /** Provedores e modelos por empresa (`createModelRouter`): rotas `/dolfinhos/models` e a tela de modelos. */
+  models?: ModelRouter;
   /** Também auditar consultas (padrão: só o que muda dados ou fala com alguém). */
   auditReads?: boolean;
   /**
@@ -271,6 +282,21 @@ export interface Dolfinhos<TCtx extends object = ServerContext> {
     set(tenantId: string | null, name: string, value: unknown, updatedBy?: string, actor?: Actor): Promise<CredentialInfo>;
     remove(tenantId: string | null, name: string, actor?: Actor): Promise<void>;
     get(tenantId: string | null, name: string): Promise<string | null>;
+  };
+  /** Provedor e modelos que a empresa usa (com `models` configurado). */
+  models: {
+    describe(tenantId: string | null): Promise<{
+      roles: Array<{ name: string; label: string; description?: string }>;
+      providers: Array<{ name: string; label: string; description?: string; configured: boolean; defaults?: Record<string, string> }>;
+      /** O que a empresa escolheu (pode estar sem efeito se a chave saiu). */
+      chosen: TenantModelConfig | null;
+      /** O que está valendo agora (`null`: empresa sem IA). */
+      active: ActiveModels | null;
+    }>;
+    available(tenantId: string | null, provider: string): Promise<Array<{ id: string; label?: string }>>;
+    /** Lança `ModelConfigError` com a mensagem para a pessoa. */
+    configure(tenantId: string | null, choice: unknown, actor?: Actor): Promise<TenantModelConfig>;
+    reset(tenantId: string | null, actor?: Actor): Promise<void>;
   };
   /** Uso e custo de IA da empresa num período. */
   usage: {
@@ -774,6 +800,29 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     };
   }
 
+  type CredentialProvider = { label: string; description?: string; whenMissing?: string; validate?: (value: string) => Promise<true | string> };
+  /** Provedores aceitos nas chaves: os da configuração ou, sem eles, os de `models`. */
+  function credentialProviders(): Record<string, CredentialProvider> {
+    if (config.credentials?.providers) return config.credentials.providers;
+    if (!config.models) return {};
+    return Object.fromEntries(
+      Object.entries(config.models.providers).map(([name, p]) => [
+        name,
+        {
+          label: p.label,
+          ...(p.description ? { description: p.description } : {}),
+          validate:
+            p.validate ??
+            ((value: string) =>
+              p.listModels(value).then(
+                () => true as const,
+                (e: unknown) => redactSecrets(e instanceof Error ? e.message : String(e)),
+              )),
+        },
+      ]),
+    );
+  }
+
   /** Tentativas de cadastrar chave por empresa, numa janela de 10 minutos (em memória, por processo). */
   const attempts = new Map<string, number[]>();
   function takeAttempt(tenantId: string | null, max: number) {
@@ -799,7 +848,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         runId: crypto.randomUUID(),
         agentId: 'configuracoes',
         toolCallId: crypto.randomUUID(),
-        capability: `chave_de_api_${name}`,
+        capability: name === 'modelos' ? 'modelos_de_ia' : `chave_de_api_${name}`,
         kind,
         risk: 'high',
         input,
@@ -950,7 +999,14 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
           data.automations = parsed.data.automations.map((a) => ({ ...a }));
         }
         if (updatedBy) data.updatedBy = updatedBy;
-        return config.settings.set(settingsKey(tenantId), data);
+        // Grava só as chaves desta tela, de uma vez: a escolha de modelos (outra rota) fica como está.
+        return patchSettings(config.settings, settingsKey(tenantId), {
+          rules: data.rules,
+          instructions: data.instructions ?? null,
+          budget: data.budget ?? null,
+          automations: data.automations ?? null,
+          updatedBy: data.updatedBy ?? null,
+        });
       },
     },
 
@@ -1005,17 +1061,18 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       async list(tenantId) {
         if (!config.credentials) return [];
         const saved = new Map((await config.credentials.store.list(tenantId)).map((c) => [c.name, c]));
-        return Object.entries(config.credentials.providers).map(([name, p]) => ({
+        return Object.entries(credentialProviders()).map(([name, p]) => ({
           name,
           label: p.label,
           ...(p.description ? { description: p.description } : {}),
-          ...(p.whenMissing ? { whenMissing: p.whenMissing } : {}),
+          ...((p.whenMissing ?? config.credentials!.whenMissing) ? { whenMissing: (p.whenMissing ?? config.credentials!.whenMissing)! } : {}),
           configured: saved.has(name),
           ...(saved.get(name) ?? {}),
         }));
       },
       async set(tenantId, name, value, updatedBy, actor) {
-        const provider = config.credentials && Object.hasOwn(config.credentials.providers, name) ? config.credentials.providers[name] : undefined;
+        const providers = credentialProviders();
+        const provider = config.credentials && Object.hasOwn(providers, name) ? providers[name] : undefined;
         if (!config.credentials || !provider) throw new CredentialValidationError(`Provedor desconhecido: "${name}".`);
         const key = typeof value === 'string' ? value.trim() : '';
         if (!API_KEY_PATTERN.test(key)) throw new CredentialValidationError('Cole a chave inteira, sem espaços nem acentos.');
@@ -1035,6 +1092,48 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       },
       async get(tenantId, name) {
         return config.credentials ? config.credentials.store.get(tenantId, name) : null;
+      },
+    },
+
+    models: {
+      async describe(tenantId) {
+        const router = config.models;
+        if (!router) return { roles: [], providers: [], chosen: null, active: null };
+        const saved = new Set(config.credentials ? (await config.credentials.store.list(tenantId)).map((c) => c.name) : []);
+        const settings = await tenantSettings(tenantId);
+        return {
+          roles: Object.entries(router.roles).map(([name, r]) => ({ name, label: r.label, ...(r.description ? { description: r.description } : {}) })),
+          providers: Object.entries(router.providers).map(([name, p]) => ({
+            name,
+            label: p.label,
+            ...(p.description ? { description: p.description } : {}),
+            configured: saved.has(name),
+            ...(p.defaults ? { defaults: Object.fromEntries(Object.entries(p.defaults).filter((e): e is [string, string] => typeof e[1] === 'string')) } : {}),
+          })),
+          chosen: settings?.ai ?? null,
+          active: await router.active(tenantId),
+        };
+      },
+      async available(tenantId, provider) {
+        if (!config.models) throw new ModelConfigError('A aplicação não configurou provedores de IA.');
+        try {
+          return await config.models.available(tenantId, provider);
+        } catch (error) {
+          if (error instanceof ModelConfigError) throw error;
+          report(error);
+          throw new ModelConfigError(`Não foi possível buscar os modelos agora: ${redactSecrets(error instanceof Error ? error.message : String(error))}`);
+        }
+      },
+      async configure(tenantId, choice, actor) {
+        if (!config.models) throw new ModelConfigError('A aplicação não configurou provedores de IA.');
+        const saved = await config.models.configure(tenantId, choice);
+        await auditCredential(tenantId, actor, 'modelos', 'update', { provedor: saved.provider, ...saved.models });
+        return saved;
+      },
+      async reset(tenantId, actor) {
+        if (!config.models) return;
+        await config.models.reset(tenantId);
+        await auditCredential(tenantId, actor, 'modelos', 'delete', { modelos: 'automático' });
       },
     },
 

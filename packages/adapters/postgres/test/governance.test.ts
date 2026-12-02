@@ -32,6 +32,21 @@ describe.skipIf(!url)('configurações e auditoria (Postgres real)', () => {
     expect(await settings.get('t1')).toMatchObject({ rules: [{ match: { kind: 'delete' }, mode: 'ask' }] });
   });
 
+  it('gravação parcial muda só as chaves dadas, e duas telas salvando juntas não se apagam', async () => {
+    // Empresa nova: começa com regras vazias.
+    expect(await settings.patch!('t3', { ai: { provider: 'anthropic', models: { assistente: 'claude-opus-5-5' } } })).toMatchObject({ rules: [], ai: { provider: 'anthropic' } });
+    await Promise.all([
+      settings.patch!('t3', { rules: [{ mode: 'deny', match: { kind: 'delete' } }], budget: { monthly: 50 } }),
+      settings.patch!('t3', { ai: { provider: 'openai', models: { assistente: 'gpt-6-sol' } } }),
+    ]);
+    expect(await settings.get('t3')).toMatchObject({ rules: [{ mode: 'deny' }], budget: { monthly: 50 }, ai: { provider: 'openai' } });
+    await settings.patch!('t3', { budget: null, ai: null });
+    const after = await settings.get('t3');
+    expect(after).toMatchObject({ rules: [{ mode: 'deny' }] });
+    expect(after).not.toHaveProperty('budget');
+    expect(after).not.toHaveProperty('ai');
+  });
+
   it('registra e lista a auditoria por empresa, mais recente primeiro', async () => {
     const base = {
       tenantId: 't1',

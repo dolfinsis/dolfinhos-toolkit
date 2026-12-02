@@ -72,6 +72,18 @@ export function createPostgresSettingsStore(options: PostgresGovernanceOptions):
       );
       return fromRow(rows[0]);
     },
+    /** Muda só as chaves dadas num comando (`null` remove): duas telas salvando juntas não se apagam. */
+    async patch(tenantId, changes) {
+      const set = Object.fromEntries(Object.entries(changes).filter(([key, value]) => value !== null && key !== 'updatedAt'));
+      const remove = Object.entries(changes).filter(([, value]) => value === null).map(([key]) => key);
+      const { rows } = await client.query(
+        `insert into ${schema}.settings (tenant_id, data, updated_at) values ($1, jsonb_build_object('rules', '[]'::jsonb) || $2::jsonb - $3::text[], now())
+         on conflict (tenant_id) do update set data = (${schema}.settings.data || $2::jsonb) - $3::text[], updated_at = now()
+         returning data, updated_at`,
+        [tenantId, JSON.stringify(set), remove],
+      );
+      return fromRow(rows[0]);
+    },
   };
 }
 

@@ -20,6 +20,7 @@ function fakeServer() {
   ];
   const calls: Array<{ method: string; path: string; body: unknown }> = [];
   let key: string | null = null;
+  let chosen: { provider: string; models: Record<string, string> } | null = null;
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
   const fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     const u = new URL(String(url), 'http://app');
@@ -39,6 +40,19 @@ function fakeServer() {
     }
     if (path === '/capabilities') return json([{ name: 'cards_remove', title: 'Excluir negócio', description: '', kind: 'delete', risk: 'high', tags: [] }]);
     if (path === '/events') return json([{ name: 'card.created', description: 'Um negócio foi criado' }]);
+    if (path === '/models' && method === 'GET') {
+      return json({
+        roles: [{ name: 'assistente', label: 'Assistente' }, { name: 'bot', label: 'Bot de atendimento' }],
+        providers: [{ name: 'deepseek', label: 'DeepSeek', configured: !!key }],
+        chosen,
+        active: chosen ? { ...chosen, source: 'empresa' } : { provider: 'deepseek', models: { assistente: 'deepseek-flash', bot: 'deepseek-flash' }, source: 'plataforma' },
+      });
+    }
+    if (path === '/models/deepseek/available') return json([{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }]);
+    if (path === '/models' && method === 'PUT') {
+      chosen = body;
+      return json(body);
+    }
     if (path === '/credentials' && method === 'GET') return json([{ name: 'deepseek', label: 'DeepSeek', configured: !!key, ...(key ? { last4: key.slice(-4), updatedAt: '2026-12-01T19:00:00.000Z' } : {}) }]);
     if (path === '/credentials/deepseek' && method === 'PUT') {
       if (!String(body.value).endsWith('ok')) return json({ error: { message: 'A DeepSeek recusou esta chave.' } }, 400);
@@ -115,6 +129,19 @@ describe('Dolfinhos Studio', () => {
     expect(await screen.findByText('…a-ok')).toBeTruthy();
     expect(screen.queryByLabelText('Chave de API')).toBeNull();
     expect(document.body.textContent).not.toContain('sk-chave-boa');
+    expect(screen.getByText(/Em uso: DeepSeek \(conta de IA da plataforma\)/)).toBeTruthy();
+
+    // Chave nova de um provedor que não está em uso: a escolha dos modelos já abre.
+    const bot = await screen.findByLabelText('Bot de atendimento');
+    await waitFor(() => expect((bot as HTMLSelectElement).value).toBe('deepseek-flash'));
+    fireEvent.change(bot, { target: { value: 'deepseek-v4-pro' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Usar estes modelos' }));
+    expect(await screen.findByText('Pronto: esta empresa agora usa DeepSeek.')).toBeTruthy();
+    expect(server.calls.find((c) => c.method === 'PUT' && c.path === '/dolfinhos/models')?.body).toEqual({
+      provider: 'deepseek',
+      models: { assistente: 'deepseek-flash', bot: 'deepseek-v4-pro' },
+    });
+    expect(await screen.findByText(/Em uso: DeepSeek \(chave da empresa\)/)).toBeTruthy();
   });
 
   it('cria uma automação a partir dos eventos da aplicação', async () => {

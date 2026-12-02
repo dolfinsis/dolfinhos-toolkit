@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import type { Actor, DolfinhosTool, FactStore, FactSubject, KnowledgeStore, MemoryAdapter, Pod, PolicyRule, Pricing, SettingsStore, AuditStore, UsageStore } from '@dolfinhos/core';
+import { ModelConfigError, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
 import { createDolfinhos, CredentialValidationError, sendNodeResponse, SettingsValidationError, type Dolfinhos, type RunFinishedInfo, type TriggerDefinition } from '@dolfinhos/server';
 import {
   Body,
@@ -72,6 +72,8 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
   knowledge?: KnowledgeStore;
   /** Memória de fatos (rotas `/dolfinhos/facts`). */
   facts?: FactStore;
+  /** Provedores e modelos por empresa (`createModelRouter`): rotas `/dolfinhos/models`, só para quem administra. */
+  models?: ModelRouter;
   /** Chaves de API por empresa (rotas `/dolfinhos/credentials`, só para quem administra). */
   credentials?: NonNullable<Parameters<typeof createDolfinhos>[0]['credentials']>;
   /**
@@ -191,6 +193,7 @@ export class DolfinhosService implements OnApplicationBootstrap {
       ...(options.knowledge ? { knowledge: options.knowledge } : {}),
       ...(options.facts ? { facts: options.facts } : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
+      ...(options.models ? { models: options.models } : {}),
       ...(options.pricing ? { pricing: options.pricing } : {}),
       ...(options.policies ? { policies: options.policies } : {}),
       ...(options.auditReads ? { auditReads: true } : {}),
@@ -515,6 +518,52 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       const own = !!self && fact.subject.type === self.type && fact.subject.id === self.id;
       if (!own && !this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
       await this.service.client.facts.remove(tenantId, id);
+      json(res, 200, { ok: true });
+    }
+
+    /** Provedor e modelos que a empresa usa, os papéis e os provedores disponíveis. */
+    @Get('models')
+    async models(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(res, 200, await this.service.client.models.describe(this.service.client.tenantOf(ctx)));
+    }
+
+    /** Modelos que a chave da empresa enxerga nesse provedor. */
+    @Get('models/:provider/available')
+    async availableModels(@Req() req: any, @Res() res: unknown, @Param('provider') provider: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.models.available(this.service.client.tenantOf(ctx), provider));
+      } catch (error) {
+        if (error instanceof ModelConfigError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    @Put('models')
+    async chooseModels(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.models.configure(this.service.client.tenantOf(ctx), body, ctx.actor as Actor | undefined));
+      } catch (error) {
+        if (error instanceof ModelConfigError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    /** Volta ao automático (a chave cadastrada com os modelos sugeridos, ou a conta da plataforma). */
+    @Delete('models')
+    async resetModels(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      await this.service.client.models.reset(this.service.client.tenantOf(ctx), ctx.actor as Actor | undefined);
       json(res, 200, { ok: true });
     }
 

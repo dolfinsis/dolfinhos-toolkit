@@ -16,8 +16,16 @@ export interface TenantAutomation {
   description?: string;
 }
 
+/** Provedor e modelo de cada papel que a empresa escolheu (com a chave dela). */
+export interface TenantModelConfig {
+  provider: string;
+  models: Record<string, string>;
+}
+
 export interface TenantSettings {
   rules: PolicyRuleData[];
+  /** Escolha de provedor e modelos (gravada pela tela de modelos, não por `settings.set`). */
+  ai?: TenantModelConfig;
   automations?: TenantAutomation[];
   /** Limite de gasto com IA por mês (na moeda de `pricing`). Ao passar, novas execuções param. */
   budget?: { monthly: number };
@@ -30,6 +38,22 @@ export interface TenantSettings {
 export interface SettingsStore {
   get(tenantId: string): Promise<TenantSettings | null>;
   set(tenantId: string, settings: TenantSettings): Promise<TenantSettings>;
+  /**
+   * Muda só as chaves dadas, de uma vez (`null` remove a chave). Telas
+   * diferentes gravam partes diferentes sem apagar o que a outra salvou.
+   */
+  patch?(tenantId: string, changes: Partial<Record<keyof TenantSettings, unknown>>): Promise<TenantSettings>;
+}
+
+/** Aplica mudanças parciais: com `patch` no armazenamento, de forma atômica; sem, lendo e gravando. */
+export async function patchSettings(store: SettingsStore, tenantId: string, changes: Partial<Record<keyof TenantSettings, unknown>>): Promise<TenantSettings> {
+  if (store.patch) return store.patch(tenantId, changes);
+  const next: Record<string, unknown> = { ...((await store.get(tenantId)) ?? { rules: [] }) };
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === null) delete next[key];
+    else next[key] = value;
+  }
+  return store.set(tenantId, next as unknown as TenantSettings);
 }
 
 /** Uma linha do registro de auditoria: a decisão do core mais quem, onde e em que conversa. */
@@ -73,6 +97,16 @@ export function createInMemorySettingsStore(): SettingsStore {
     },
     async set(tenantId, value) {
       const saved = { ...structuredClone(value), updatedAt: new Date().toISOString() };
+      settings.set(tenantId, saved);
+      return structuredClone(saved);
+    },
+    async patch(tenantId, changes) {
+      const next: Record<string, unknown> = { rules: [], ...structuredClone(settings.get(tenantId) ?? {}) };
+      for (const [key, value] of Object.entries(changes)) {
+        if (value === null) delete next[key];
+        else next[key] = structuredClone(value);
+      }
+      const saved = { ...(next as unknown as TenantSettings), updatedAt: new Date().toISOString() };
       settings.set(tenantId, saved);
       return structuredClone(saved);
     },

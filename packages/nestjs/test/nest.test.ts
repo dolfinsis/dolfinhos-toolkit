@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { createInMemoryAdapter, createInMemoryAuditStore, createInMemoryCredentialStore, createInMemoryFactStore, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
+import { createModelRouter, createInMemoryAdapter, createInMemoryAuditStore, createInMemoryCredentialStore, createInMemoryFactStore, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
 import { Body, type CanActivate, Controller, Delete, Get, type ExecutionContext, Injectable, Module, Param, Patch, Post, Query, Req, SetMetadata, Sse, UnauthorizedException } from '@nestjs/common';
 import { APP_GUARD, NestFactory, Reflector } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
@@ -84,6 +84,9 @@ class ItemsController {
   }
 }
 
+const credentialStore = createInMemoryCredentialStore();
+const settingsStore = createInMemorySettingsStore();
+
 type Ctx = { actor: { type: 'user'; id: string; tenantId: string; roles: string[] }; tenantId: string; userId: string };
 
 const steps: Parameters<typeof scriptedModel>[0] = [];
@@ -93,11 +96,17 @@ const options: DolfinhosModuleOptions<Ctx> = {
   pod: ({ capabilities }) =>
     createPod({ name: 'app', entryAgentId: 'a', capabilities, agents: [{ id: 'a', name: 'Assistente', model: scriptedModel(steps), systemPrompt: 's', capabilities: { kinds: ['read', 'create', 'update', 'delete', 'action'] } }] }),
   memory: createInMemoryAdapter(),
-  settings: createInMemorySettingsStore(),
+  settings: settingsStore,
   audit: createInMemoryAuditStore(),
   knowledge: createInMemoryKnowledgeStore(),
   facts: createInMemoryFactStore(),
-  credentials: { store: createInMemoryCredentialStore(), providers: { deepseek: { label: 'DeepSeek', validate: async (v) => (v.endsWith('ok') ? true : 'Chave recusada pelo provedor.') } } },
+  credentials: { store: credentialStore, providers: { deepseek: { label: 'DeepSeek', validate: async (v) => (v.endsWith('ok') ? true : 'Chave recusada pelo provedor.') } } },
+  models: createModelRouter({
+    providers: { deepseek: { label: 'DeepSeek', model: () => scriptedModel([]), listModels: async () => [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }] } },
+    roles: { assistente: { label: 'Assistente' } },
+    credentials: credentialStore,
+    settings: settingsStore,
+  }),
   canManage: (ctx) => ctx.actor.roles.includes('ADMIN'),
   capabilitiesFile: false,
   overrides: { items_remove: { title: 'Excluir item', risk: 'high' } },
@@ -262,6 +271,14 @@ describe('administração', () => {
     const listed = await (await get('/dolfinhos/credentials')).text();
     expect(listed).toContain('"configured":true');
     expect(listed).not.toContain('sk-chave-boa');
+    // Com a chave salva, a empresa escolhe o modelo da lista do provedor.
+    expect((await get('/dolfinhos/models', 'bia:AGENT')).status).toBe(403);
+    expect(await (await get('/dolfinhos/models/deepseek/available')).json()).toEqual([{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }]);
+    expect((await put('/dolfinhos/models', { provider: 'deepseek', models: { assistente: 'gpt-9' } })).status).toBe(400);
+    expect((await put('/dolfinhos/models', { provider: 'deepseek', models: { assistente: 'deepseek-v4-pro' } })).status).toBe(200);
+    expect(await (await get('/dolfinhos/models')).json()).toMatchObject({ chosen: { provider: 'deepseek' }, active: { source: 'empresa', models: { assistente: 'deepseek-v4-pro' } } });
+    expect((await del('/dolfinhos/models')).status).toBe(200);
+
     expect((await del('/dolfinhos/credentials/deepseek', 'bia:AGENT')).status).toBe(403);
     expect((await del('/dolfinhos/credentials/deepseek')).status).toBe(200);
 

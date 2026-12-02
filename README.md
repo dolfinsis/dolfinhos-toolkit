@@ -11,6 +11,7 @@ A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a
 | `@dolfinhos/nestjs` | Descobre as rotas da aplicação NestJS e as transforma em capacidades; `DolfinhosService` injetável |
 | `@dolfinhos/react` | `DolfinhosProvider` e `useDolfinhos()`, sem componentes visuais |
 | `@dolfinhos/studio` | Telas de administração prontas: aprovações, regras, automações, conhecimento, memória, custos, auditoria |
+| `@dolfinhos/providers` | DeepSeek, Claude e ChatGPT prontos: modelo com a chave da empresa, teste de chave e lista de modelos |
 | `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento e memória em Postgres |
 | `@dolfinhos/cli` | `dolfinhos init` e `dolfinhos generate` |
 
@@ -296,6 +297,24 @@ model: async ({ ctx }) => createDeepSeek({ apiKey: await chaveDaEmpresa(ctx.tena
 ```
 
 O segredo `encryptionKey` fica no ambiente, nunca no banco; trocá-lo invalida as chaves salvas. As rotas são `GET /dolfinhos/credentials`, `PUT /dolfinhos/credentials/:nome` e `DELETE /dolfinhos/credentials/:nome`, só para quem administra; no servidor, `client.credentials.get(tenantId, nome)` devolve a chave para uso.
+
+### Provedores e modelos por empresa
+
+Cada empresa escolhe o provedor (DeepSeek, Claude, ChatGPT…) e um modelo para cada papel da aplicação, da lista que a chave dela enxerga. O roteador decide, a cada pedido, qual modelo e qual chave usar: a escolha da empresa, a chave que ela cadastrou com os modelos sugeridos, ou a conta da plataforma.
+
+```ts
+const models = createModelRouter({
+  providers: { deepseek: deepseekProvider(), anthropic: anthropicProvider({ defaults: { assistente: 'claude-opus-5-5' } }), openai: openaiProvider() },
+  roles: { assistente: { label: 'Assistente' } },
+  credentials, settings,
+  platform: { provider: 'deepseek', apiKey: process.env.DEEPSEEK_API_KEY },
+});
+
+createOrchestrator({ ..., model: ({ ctx }) => models.model(ctx.tenantId, 'assistente') });
+createDolfinhos({ ..., models, credentials: { store: credentials } });
+```
+
+As rotas são `GET /dolfinhos/models`, `GET /dolfinhos/models/:provedor/available`, `PUT /dolfinhos/models` e `DELETE /dolfinhos/models` (volta ao automático), só para quem administra. Os provedores das chaves passam a vir do roteador, com o teste de chave de cada um. Empresa sem chave e sem plataforma recebe `MissingModelError`, com a mensagem do que fazer.
 
 ### Studio
 

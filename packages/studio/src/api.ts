@@ -164,6 +164,14 @@ export interface ProviderCredential {
   updatedBy?: string;
 }
 
+/** O que a empresa usa de IA: papéis, provedores, a escolha dela e o que está valendo. */
+export interface ModelsOverview {
+  roles: Array<{ name: string; label: string; description?: string }>;
+  providers: Array<{ name: string; label: string; description?: string; configured: boolean; defaults?: Record<string, string> }>;
+  chosen: { provider: string; models: Record<string, string> } | null;
+  active: { provider: string; models: Record<string, string>; source: 'empresa' | 'plataforma' } | null;
+}
+
 export class StudioError extends Error {
   constructor(
     message: string,
@@ -243,6 +251,10 @@ export function createStudioClient(options: StudioClientOptions = {}) {
     credentials: () => request<ProviderCredential[]>('GET', '/credentials'),
     saveCredential: (name: string, value: string) => request<ProviderCredential>('PUT', `/credentials/${encodeURIComponent(name)}`, { value }),
     removeCredential: (name: string) => request<{ ok: true }>('DELETE', `/credentials/${encodeURIComponent(name)}`),
+    models: () => request<ModelsOverview>('GET', '/models'),
+    availableModels: (provider: string) => request<Array<{ id: string; label?: string }>>('GET', `/models/${encodeURIComponent(provider)}/available`),
+    chooseModels: (choice: { provider: string; models: Record<string, string> }) => request<{ provider: string; models: Record<string, string> }>('PUT', '/models', choice),
+    resetModels: () => request<{ ok: true }>('DELETE', '/models'),
   };
 }
 

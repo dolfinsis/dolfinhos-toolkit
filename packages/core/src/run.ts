@@ -623,7 +623,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
     const stream = streamText({
       ...(current.settings ? await resolveValue(current.settings, promptArgs) : {}),
       model,
-      system: await buildSystemPrompt(current, contextData),
+      instructions: await buildSystemPrompt(current, contextData),
       messages: withoutHandoffs(recentWindow(messages, pod.maxHistoryMessages)),
       ...(Object.keys(tools).length > 0 ? { tools } : {}),
       stopWhen: stepCountIs(1),

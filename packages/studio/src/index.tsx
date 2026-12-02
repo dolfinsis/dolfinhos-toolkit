@@ -33,7 +33,7 @@ export type { ApprovalsInboxProps } from './Approvals.js';
 export { AuditLog } from './Audit.js';
 export { AutomationsEditor } from './Automations.js';
 export { BehaviorSettings } from './Behavior.js';
-export { ProviderKeys } from './Keys.js';
+export { ModelSettings, ProviderKeys } from './Keys.js';
 export { KnowledgeBase } from './Knowledge.js';
 export { MemoryBrowser, MyMemory } from './Memory.js';
 export { DolfinhosStudio } from './Studio.js';
