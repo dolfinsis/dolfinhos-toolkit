@@ -1,6 +1,6 @@
 {
   "name": "@dolfinhos/cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "CLI do Dolfinhos: dolfinhos init e dolfinhos generate.",
   "license": "MIT",
   "keywords": [

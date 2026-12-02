@@ -1,6 +1,6 @@
 {
   "name": "@dolfinhos/core",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Motor de agentes host-aware: pods, handoffs, tools com Zod e aprovação humana.",
   "license": "MIT",
   "keywords": [
@@ -58,7 +58,7 @@
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {
-    "ai": "^7.0.0"
+    "ai": "^7.0.185"
   },
   "peerDependencies": {
     "zod": "^3.25.76 || ^4.1.8"
