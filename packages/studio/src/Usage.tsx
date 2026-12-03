@@ -4,6 +4,14 @@ import { Empty, Field, formatMoney, formatNumber, Loading, Notice, Section } fro
 
 type Period = 'month' | 'last-month' | '7d';
 
+const DEFAULT_CHANNELS: Record<string, string> = {
+  app: 'Painel',
+  bot: 'Bot',
+  task: 'Automação',
+  api: 'API',
+  mcp: 'MCP',
+};
+
 const periodRange = (period: Period) => {
   const now = new Date();
   const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
@@ -21,7 +29,7 @@ export function UsageReport() {
   const data = usage.data;
   const money = (n: number) => formatMoney(n, data?.currency ?? null, locale);
   const tokens = (t: UsageTotals) => formatNumber(t.inputTokens + t.outputTokens, locale);
-  const channelLabel = (c: string) => labels.channels?.[c] ?? c;
+  const channelLabel = (c: string) => labels.channels?.[c] ?? DEFAULT_CHANNELS[c] ?? c;
   const maxDay = Math.max(...(data?.byDay.map((d) => (data.currency ? d.cost : d.inputTokens + d.outputTokens)) ?? [0]), 0);
   const used = data?.budget && period === 'month' ? data.total.cost / data.budget.monthly : null;
 

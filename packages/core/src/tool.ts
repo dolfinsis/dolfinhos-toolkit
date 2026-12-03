@@ -107,6 +107,29 @@ export const HANDOFF_PREFIX = 'transfer_to_';
 const toJSONSchema = (zod as { toJSONSchema?: (schema: unknown, options: object) => object }).toJSONSchema;
 
 /**
+ * JSON Schema (draft-7) da *entrada* de uma tool Zod, sempre no formato de
+ * objeto aceito por clientes MCP (`{ type: 'object', properties: ... }`).
+ */
+export function toolJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  if (toJSONSchema) {
+    try {
+      const generated = toJSONSchema(schema, { io: 'input', unrepresentable: 'any', target: 'draft-7' }) as Record<string, unknown>;
+      if (generated && typeof generated === 'object' && generated.type === 'object') {
+        const { $schema: _s, ...rest } = generated;
+        return { properties: {}, ...rest };
+      }
+      if (generated && typeof generated === 'object') {
+        const { $schema: _s, ...rest } = generated;
+        return { type: 'object', properties: {}, ...rest };
+      }
+    } catch {
+      // cai no fallback seguro abaixo
+    }
+  }
+  return { type: 'object', properties: {} };
+}
+
+/**
  * Schema que o modelo vê: o JSON Schema da *entrada* do Zod. Assim schemas
  * reaproveitados da aplicação, com `z.coerce.date()` e transformações, também
  * funcionam. A validação de verdade continua com o schema Zod completo.

@@ -34,6 +34,7 @@ import {
   type KnowledgeHit,
   type KnowledgeStore,
   type Pod,
+  type CapabilitySelector,
   type Pricing,
   type UsageQuery,
   type UsageRecord,
@@ -49,6 +50,7 @@ import {
 } from '@dolfinhos/core';
 import type { ModelMessage } from 'ai';
 import { z } from 'zod';
+import { createMcpServer, type McpServer, type McpServerConfig } from './mcp.js';
 
 /** De onde veio uma execução. */
 export type RunSource = 'panel' | 'chat' | 'approve' | 'task' | 'inbox' | 'event';
@@ -87,12 +89,34 @@ export interface ApprovalItem {
   updatedAt: string;
 }
 
+/** Opções do servidor MCP integrado ao `createDolfinhos`. */
+export interface DolfinhosMcpOptions<TCtx extends object = ServerContext>
+  extends Omit<McpServerConfig<TCtx>, 'name' | 'capabilities' | 'selector' | 'policies' | 'settings' | 'audit' | 'knowledge' | 'owner' | 'onError'> {
+  /** Nome do servidor MCP (padrão: nome do `pod` ou `'dolfinhos'`). */
+  name?: string;
+  /** Filtra quais capacidades entram no MCP (ex.: `{ tags: ['obras'] }`, `{ exclude: ['admin_*'] }`). */
+  capabilities?: CapabilitySelector | CapabilitySelector[];
+  /** Tools extras expostas apenas no MCP, além das capacidades do pod/aplicação. */
+  tools?: DolfinhosTool<TCtx>[];
+}
+
 export interface DolfinhosConfig<TCtx extends object = ServerContext> {
-  /** Pod principal (o do painel). */
-  pod: Pod<TCtx>;
+  /** Pod principal (o do painel). Opcional quando usado apenas como servidor MCP (`mcp`). */
+  pod?: Pod<TCtx>;
   /** Outros pods, por nome (ex.: `{ bot: podDoBot }`). A sessão lembra qual pod a atende. */
   pods?: Record<string, Pod<TCtx>>;
-  memory: MemoryAdapter;
+  /**
+   * Capacidades extras (ou todas as capacidades no modo só-MCP, sem `pod`).
+   * Quando `pod` também é informado, somam-se às capacidades do pod.
+   */
+  capabilities?: DolfinhosTool<TCtx>[];
+  /**
+   * Expõe as capacidades, preferências, regras, conhecimento e auditoria como
+   * um servidor MCP (Streamable HTTP stateless). Passe `true` ou opções.
+   */
+  mcp?: boolean | DolfinhosMcpOptions<TCtx>;
+  /** Armazenamento de sessões. Obrigatório quando `pod` é informado. */
+  memory?: MemoryAdapter;
   /**
    * Contexto de um ator de serviço (bot, automação), com as credenciais
    * dele. Usado pela caixa de aprovações para retomar a sessão e pelos
@@ -318,6 +342,8 @@ export interface Dolfinhos<TCtx extends object = ServerContext> {
   emit(event: string, args: { tenantId: string | null; payload: Record<string, unknown> }): Promise<ChatResult[]>;
   /** Eventos que a aplicação declarou (para a tela de automações). */
   events(): Array<{ name: string; description: string }>;
+  /** Servidor MCP (Streamable HTTP stateless), presente quando `mcp` está configurado. */
+  readonly mcp?: McpServer<TCtx>;
 }
 
 export const SSE_HEADERS = {
@@ -418,8 +444,24 @@ const settingsKey = (tenantId: string | null) => tenantId ?? NO_TENANT;
  */
 export function createDolfinhos<TCtx extends object = ServerContext>(config: DolfinhosConfig<TCtx>): Dolfinhos<TCtx> {
   const { pod, memory } = config;
-  const pods: Record<string, Pod<TCtx>> = { app: pod, ...config.pods };
-  const podOf = (state: Pick<SessionState, 'pod'>) => pods[state.pod ?? 'app'] ?? pod;
+  if (!pod && !config.mcp) {
+    throw new Error('Dolfinhos: configure `pod` (para chat/agentes) ou `mcp` (para servidor MCP).');
+  }
+  if (pod && !memory) {
+    throw new Error('Dolfinhos: configure `memory` para usar `pod`.');
+  }
+  const requireRuntime = () => {
+    if (!pod || !memory) {
+      throw new Error('Dolfinhos: configure `pod` e `memory` para usar chat, histórico, tarefas ou aprovações.');
+    }
+    return { pod, memory };
+  };
+  const pods: Record<string, Pod<TCtx>> = { ...(pod ? { app: pod } : {}), ...config.pods };
+  const podOf = (state: Pick<SessionState, 'pod'>) => {
+    const resolved = pods[state.pod ?? 'app'] ?? pod;
+    if (!resolved) throw new Error('Dolfinhos: nenhum `pod` configurado.');
+    return resolved;
+  };
   // Caixa de aprovações: só sessões de bots e automações (o usuário do painel decide as próprias).
   const forInbox = (state: SessionState) => state.actor?.type === 'service';
   for (const name of Object.keys(config.pods ?? {})) {
@@ -457,7 +499,8 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
   const fail = (status: FailureStatus, code: RunErrorCode, message: string): Failure => ({ ok: false, status, error: { code, message } });
 
   async function loadOwned(sessionId: string, ctx: TCtx) {
-    const state = await memory.load(sessionId);
+    const { memory: store } = requireRuntime();
+    const state = await store.load(sessionId);
     const who = owner(ctx);
     // Sessão de outro tenant/usuário responde como inexistente.
     if (!state || state.tenantId !== who.tenantId || state.userId !== who.userId) return null;
@@ -477,6 +520,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
 
   /** Valida, carrega (ou cria) e reserva a sessão. */
   async function prepare(raw: unknown, ctx: TCtx, opts: RunOptions): Promise<Prepared | Failure> {
+    const { memory: store } = requireRuntime();
     const parsed = requestSchema.safeParse(raw);
     if (!parsed.success) return fail(400, 'bad_request', parsed.error.issues.map((i) => i.message).join(' '));
     const input = parsed.data as RunRequest;
@@ -492,7 +536,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
 
     let state: SessionState;
     const existingId = opts.sessionKey ?? input.sessionId;
-    const loaded = existingId ? await memory.load(existingId) : null;
+    const loaded = existingId ? await store.load(existingId) : null;
     if (loaded) {
       const who = owner(ctx);
       // Sessão de outro tenant/usuário responde como inexistente.
@@ -537,7 +581,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     // execução. A pendência sai já aqui: se o processo cair no meio, a tool
     // não roda duas vezes (a chamada órfã é fechada com erro na próxima vez).
     try {
-      const claimed = await memory.save({ ...state, pending: null, runningUntil: new Date(Date.now() + runLeaseMs).toISOString() }, state.version);
+      const claimed = await store.save({ ...state, pending: null, runningUntil: new Date(Date.now() + runLeaseMs).toISOString() }, state.version);
       return { ok: true, input, screen, state, claimed };
     } catch (error) {
       if (error instanceof SessionConflictError) return fail(409, 'conflict', 'A sessão está sendo usada por outra requisição. Tente de novo.');
@@ -631,6 +675,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
 
   /** Roda o pod sobre a sessão reservada, emitindo eventos e gravando o resultado. */
   async function execute(prepared: Prepared, ctx: TCtx, send: (event: DolfinhosEvent) => void, signal: AbortSignal, decidedBy?: Actor) {
+    const { memory: store } = requireRuntime();
     const { input, screen, state, claimed } = prepared;
     const runId = crypto.randomUUID();
     // Eventos que convidam o cliente a agir (aprovar, mandar outra mensagem)
@@ -641,7 +686,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       const settings = await tenantSettings(state.tenantId);
       if (settings?.budget && config.usage && (await monthCost(state.tenantId)) >= settings.budget.monthly) {
         // Limite do mês atingido: nada chama o modelo. A sessão é solta como estava.
-        await memory.save({ ...claimed, pending: state.pending, runningUntil: null }, claimed.version);
+        await store.save({ ...claimed, pending: state.pending, runningUntil: null }, claimed.version);
         send({ type: 'run.error', code: 'budget_exceeded', message: 'A empresa atingiu o limite de gasto com IA deste mês. Quem administra pode aumentar o limite nas configurações.' });
         return;
       }
@@ -691,7 +736,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       const result = next.value;
       // O gasto aconteceu mesmo que gravar a sessão falhe a seguir.
       await recordUsage(state, runId, result.modelUsage);
-      await memory.save(
+      await store.save(
         {
           ...claimed,
           activeAgentId: result.activeAgentId,
@@ -707,7 +752,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     } catch (error) {
       report(error);
       // Solta a sessão; o histórico fica como estava antes desta execução.
-      await memory.save({ ...claimed, runningUntil: null }, claimed.version).catch(() => {});
+      await store.save({ ...claimed, runningUntil: null }, claimed.version).catch(() => {});
       const conflict = error instanceof SessionConflictError;
       send({
         type: 'run.error',
@@ -757,9 +802,10 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
 
   /** Tira um pedido da caixa sem executar nada, registrando a recusa. */
   async function discard(state: SessionState, decidedBy: Actor): Promise<ChatResult> {
+    const { memory: store } = requireRuntime();
     const pending = state.pending!;
     try {
-      await memory.save({ ...state, pending: null }, state.version);
+      await store.save({ ...state, pending: null }, state.version);
     } catch (error) {
       if (!(error instanceof SessionConflictError)) throw error;
       return { sessionId: state.id, status: 'failed', text: '', pendingApproval: null, error: { code: 'approval_not_found', message: 'Esta aprovação já foi decidida ou não existe mais.' }, events: [] };
@@ -864,14 +910,39 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     return text.length > MAX_PAYLOAD ? `${text.slice(0, MAX_PAYLOAD)}… (cortado)` : text;
   };
 
+  const extraMcpTools = typeof config.mcp === 'object' && config.mcp ? (config.mcp.tools ?? []) : [];
   const toolsByName = () => {
-    // Catálogo (ações da aplicação, inclusive as que só especialistas criados usam) + tools dos agentes fixos.
+    // Catálogo (ações da aplicação, inclusive as que só especialistas criados usam) + tools dos agentes fixos + capacidades diretas (modo só-MCP).
     const map = new Map<string, DolfinhosTool<TCtx>>();
-    for (const tool of [...pod.catalog, ...[...pod.agents.values()].flatMap((a) => a.tools ?? [])]) {
+    const all = [
+      ...(config.capabilities ?? []),
+      ...extraMcpTools,
+      ...(pod ? [...pod.catalog, ...[...pod.agents.values()].flatMap((a) => a.tools ?? [])] : []),
+    ];
+    for (const tool of all) {
       if (!tool.internal) map.set(tool.name, tool);
     }
     return map;
   };
+
+  const mcp = config.mcp
+    ? (() => {
+        const opts: DolfinhosMcpOptions<TCtx> = config.mcp === true ? {} : config.mcp;
+        const { capabilities: selector, tools: _extraTools, name, ...rest } = opts;
+        return createMcpServer<TCtx>({
+          ...rest,
+          name: name ?? pod?.name ?? 'dolfinhos',
+          capabilities: () => [...toolsByName().values()],
+          ...(selector ? { selector } : {}),
+          ...(config.policies ? { policies: config.policies } : {}),
+          ...(config.settings ? { settings: config.settings } : {}),
+          ...(config.audit ? { audit: config.audit } : {}),
+          ...(config.knowledge ? { knowledge: config.knowledge } : {}),
+          owner,
+          onError: report,
+        });
+      })()
+    : undefined;
 
   return {
     async history({ sessionId, ctx }) {
@@ -1148,8 +1219,9 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
 
     approvals: {
       async list({ tenantId, limit = 50 }) {
-        if (!memory.listPending) throw new Error('Dolfinhos: o armazenamento de sessões não lista pendências (`listPending`).');
-        const states = await memory.listPending(tenantId, Math.min(Math.max(limit, 1), 200));
+        const { memory: store } = requireRuntime();
+        if (!store.listPending) throw new Error('Dolfinhos: o armazenamento de sessões não lista pendências (`listPending`).');
+        const states = await store.listPending(tenantId, Math.min(Math.max(limit, 1), 200));
         return states
           .filter((s) => s.tenantId === tenantId && forInbox(s) && s.pending)
           .map((s) => ({
@@ -1164,7 +1236,8 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       },
 
       async decide({ tenantId, sessionId, executionId, approved, reason, decidedBy }) {
-        const state = await memory.load(sessionId);
+        const { memory: store } = requireRuntime();
+        const state = await store.load(sessionId);
         // Só pedidos da caixa (bots e automações) da própria empresa.
         if (!state || state.tenantId !== tenantId || !forInbox(state) || state.pending?.executionId !== executionId) {
           return {
@@ -1235,5 +1308,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     events() {
       return Object.entries(config.events ?? {}).map(([name, { description }]) => ({ name, description }));
     },
+
+    ...(mcp ? { mcp } : {}),
   };
 }

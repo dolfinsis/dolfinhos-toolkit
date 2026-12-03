@@ -12,6 +12,14 @@ const DECISIONS: Record<AuditRecord['decision'], { label: string; tone: 'neutral
 
 const PAGE = 50;
 
+const DEFAULT_CHANNELS: Record<string, string> = {
+  app: 'Painel',
+  bot: 'Bot',
+  task: 'Automação',
+  api: 'API',
+  mcp: 'MCP',
+};
+
 /** `encaminhar_atendente` → "Encaminhar atendente", quando a aplicação não dá um título. */
 const humanize = (name: string) => {
   const text = name.replace(/_/g, ' ').trim();
@@ -49,7 +57,7 @@ export function AuditLog() {
 
   const who = (r: AuditRecord) => {
     const name = r.actor?.name ?? (r.actor?.type === 'service' ? 'Assistente' : r.actor?.id ?? '—');
-    const channel = r.channel ? labels.channels?.[r.channel] ?? r.channel : null;
+    const channel = r.channel ? (labels.channels?.[r.channel] ?? DEFAULT_CHANNELS[r.channel] ?? r.channel) : null;
     return channel && r.channel !== 'app' ? `${name} · ${channel}` : name;
   };
 

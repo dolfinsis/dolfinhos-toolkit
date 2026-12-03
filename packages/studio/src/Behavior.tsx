@@ -17,14 +17,22 @@ export const KIND_LABELS: Record<Kind, string> = {
   send: 'Enviar mensagens',
 };
 
+export const CHANNEL_LABELS: Record<string, string> = {
+  app: 'Painel',
+  bot: 'Bot',
+  task: 'Automação',
+  api: 'API',
+  mcp: 'MCP',
+};
+
 const asList = <T,>(v: T | T[] | undefined) => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
 
 /** A regra em uma frase: "Bots e automações · Excluir → Nunca faz". */
-function describeRule(rule: Rule, capabilities: Map<string, Capability>) {
+function describeRule(rule: Rule, capabilities: Map<string, Capability>, channelLabels?: Record<string, string>) {
   const m = rule.match ?? {};
   const parts: string[] = [];
   if (m.actorType) parts.push(m.actorType === 'service' ? 'Bots e automações' : 'Pessoas da equipe');
-  if (m.channel) parts.push(`no canal ${asList(m.channel).join(', ')}`);
+  if (m.channel) parts.push(`no canal ${asList(m.channel).map((c) => channelLabels?.[c] ?? CHANNEL_LABELS[c] ?? c).join(', ')}`);
   if (m.role) parts.push(`papel ${asList(m.role).join(', ')}`);
   const what = [
     ...asList(m.capability).map((c) => capabilities.get(c)?.title ?? c),
@@ -40,18 +48,19 @@ function describeRule(rule: Rule, capabilities: Map<string, Capability>) {
 interface Draft {
   target: string; // `kind:create` ou `cap:<nome>`
   actorType: '' | 'user' | 'service';
+  channel: '' | 'app' | 'bot' | 'task' | 'mcp';
   mode: Mode;
   description: string;
 }
 
-const emptyDraft: Draft = { target: 'kind:create', actorType: '', mode: 'ask', description: '' };
+const emptyDraft: Draft = { target: 'kind:create', actorType: '', channel: '', mode: 'ask', description: '' };
 
 /**
  * O comportamento do assistente nesta empresa: o que faz sozinho, o que
  * pergunta e o que nunca faz; preferências; e o limite de gasto do mês.
  */
 export function BehaviorSettings({ currency }: { currency?: string | null }) {
-  const { client } = useStudio();
+  const { client, labels } = useStudio();
   const ids = useId();
   const settings = useResource(() => client.settings(), [client]);
   const capabilities = useResource(() => client.capabilities().catch(() => [] as Capability[]), [client]);
@@ -94,7 +103,11 @@ export function BehaviorSettings({ currency }: { currency?: string | null }) {
     const [type, value] = draft.target.split(/:(.*)/s) as [string, string];
     const rule: Rule = {
       mode: draft.mode,
-      match: { ...(type === 'cap' ? { capability: value } : { kind: value as Kind }), ...(draft.actorType ? { actorType: draft.actorType } : {}) },
+      match: {
+        ...(type === 'cap' ? { capability: value } : { kind: value as Kind }),
+        ...(draft.actorType ? { actorType: draft.actorType } : {}),
+        ...(draft.channel ? { channel: draft.channel } : {}),
+      },
       ...(draft.description.trim() ? { description: draft.description.trim() } : {}),
     };
     setForm({ ...form, rules: [...form.rules, rule] });
@@ -127,12 +140,12 @@ export function BehaviorSettings({ currency }: { currency?: string | null }) {
               <li key={i} className="dlf-item">
                 <div className="dlf-item-row">
                   <div style={{ minWidth: 0 }}>
-                    <p className="dlf-item-title">{describeRule(rule, caps)}</p>
+                    <p className="dlf-item-title">{describeRule(rule, caps, labels.channels)}</p>
                     {rule.description && <p className="dlf-item-meta">{rule.description}</p>}
                   </div>
                   <div className="dlf-actions">
                     <Badge tone={MODES[rule.mode].tone}>{MODES[rule.mode].label}</Badge>
-                    <Button variant="ghost" onClick={() => setForm({ ...form, rules: form.rules.filter((_, j) => j !== i) })} aria-label={`Remover a regra: ${describeRule(rule, caps)}`}>
+                    <Button variant="ghost" onClick={() => setForm({ ...form, rules: form.rules.filter((_, j) => j !== i) })} aria-label={`Remover a regra: ${describeRule(rule, caps, labels.channels)}`}>
                       Remover
                     </Button>
                   </div>
@@ -173,6 +186,15 @@ export function BehaviorSettings({ currency }: { currency?: string | null }) {
                   <option value="service">Bots e automações</option>
                 </select>
               </Field>
+              <Field label="Canal" htmlFor={`${ids}-canal`}>
+                <select id={`${ids}-canal`} className="dlf-select" value={draft.channel} onChange={(e) => setDraft({ ...draft, channel: e.target.value as Draft['channel'] })}>
+                  <option value="">Todos</option>
+                  <option value="app">{labels.channels?.app ?? CHANNEL_LABELS.app}</option>
+                  <option value="mcp">{labels.channels?.mcp ?? CHANNEL_LABELS.mcp}</option>
+                  <option value="bot">{labels.channels?.bot ?? CHANNEL_LABELS.bot}</option>
+                  <option value="task">{labels.channels?.task ?? CHANNEL_LABELS.task}</option>
+                </select>
+              </Field>
               <Field label="Decisão" htmlFor={`${ids}-modo`}>
                 <select id={`${ids}-modo`} className="dlf-select" value={draft.mode} onChange={(e) => setDraft({ ...draft, mode: e.target.value as Mode })}>
                   {(Object.keys(MODES) as Mode[]).map((m) => (
@@ -198,7 +220,7 @@ export function BehaviorSettings({ currency }: { currency?: string | null }) {
         )}
       </Section>
 
-      <Section title="Preferências" description="Como o assistente da equipe deve trabalhar aqui: tom, vocabulário, o que priorizar. O bot de atendimento usa as instruções do próprio produto.">
+      <Section title="Preferências" description="Como o assistente e clientes MCP conectados devem trabalhar aqui: tom, vocabulário, regras de negócio e o que priorizar. O bot de atendimento usa as instruções do próprio produto.">
         <Field label="Instruções para o assistente" htmlFor={`${ids}-instr`}>
           <textarea
             id={`${ids}-instr`}

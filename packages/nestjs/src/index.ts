@@ -1,5 +1,5 @@
 export { DolfinhosModule, DolfinhosService, DOLFINHOS_OPTIONS } from './module.js';
-export type { DolfinhosModuleOptions, PodFactoryArgs } from './module.js';
+export type { DolfinhosModuleOptions, NestMcpOptions, PodFactoryArgs } from './module.js';
 export { AiCapability, AiIgnore } from './decorators.js';
 export type { AiCapabilityOptions } from './decorators.js';
 export { areaOf, buildCapabilities, compact, createApiCaller, inferKind, inputSchemaOf, requestOf } from './capabilities.js';

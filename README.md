@@ -7,8 +7,8 @@ A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a
 | Pacote | O que faz |
 | --- | --- |
 | `@dolfinhos/core` | Agentes, handoffs, loop de execução, capacidades, motor de políticas, aprovação humana, auditoria |
-| `@dolfinhos/server` | `createDolfinhos()`: o cliente usado no painel (SSE), em bots, jobs e automações |
-| `@dolfinhos/nestjs` | Descobre as rotas da aplicação NestJS e as transforma em capacidades; `DolfinhosService` injetável |
+| `@dolfinhos/server` | `createDolfinhos()` e `createMcpServer()`: cliente do painel (SSE), bots, automações e servidor MCP (Streamable HTTP) |
+| `@dolfinhos/nestjs` | Descobre as rotas da aplicação NestJS e as transforma em capacidades; `DolfinhosService` e endpoint `/dolfinhos/mcp` |
 | `@dolfinhos/react` | `DolfinhosProvider` e `useDolfinhos()`, sem componentes visuais |
 | `@dolfinhos/studio` | Telas de administração prontas: aprovações, regras, automações, conhecimento, memória, custos, auditoria |
 | `@dolfinhos/providers` | DeepSeek, Claude e ChatGPT prontos: modelo com a chave da empresa, teste de chave e lista de modelos |
@@ -315,6 +315,59 @@ createDolfinhos({ ..., models, credentials: { store: credentials } });
 ```
 
 As rotas são `GET /dolfinhos/models`, `GET /dolfinhos/models/:provedor/available`, `PUT /dolfinhos/models` e `DELETE /dolfinhos/models` (volta ao automático), só para quem administra. Os provedores das chaves passam a vir do roteador, com o teste de chave de cada um. Empresa sem chave e sem plataforma recebe `MissingModelError`, com a mensagem do que fazer.
+
+### Servidor MCP (Claude, Gemini, Cursor…)
+
+Além da camada de IA interna, o Dolfinhos pode expor a aplicação como um **servidor MCP** (Streamable HTTP em `POST /dolfinhos/mcp`) governado pelas mesmas capacidades, permissões, regras por empresa, preferências, base de conhecimento e auditoria — inclusive sem precisar de `pod` nem chave de LLM no servidor (quem roda o modelo é o Claude, Gemini ou Cursor conectado).
+
+```ts
+DolfinhosModule.forRoot({
+  context: (req) => usuarioDaRequisicao(req),
+  settings, audit, knowledge,
+  // Opcional: pode usar junto com `pod` ou só com `mcp` (sem LLM no backend).
+  mcp: {
+    name: 'sistema-de-obras',
+    readOnly: true, // atalho para liberar só consultas (análise de dados)
+    instructions: 'Valores monetários estão em centavos. Sempre informe obra e período.',
+    mode: 'direct', // ou 'catalog' (busca + execução para APIs com muitas rotas)
+    resources: true, // expõe `knowledge` como MCP Resources (dolfinhos://knowledge/<id>)
+    auditReads: true, // registra na auditoria do Studio tudo que o cliente MCP consultou
+    prompts: [
+      {
+        name: 'analise_desvio_obra',
+        description: 'Analisa desvios de prazo e orçamento de uma obra',
+        args: { obraId: { description: 'ID da obra', required: true } },
+        render: ({ obraId }) => `Consulte orçamento e medições da obra ${obraId} e aponte desvios.`,
+      },
+    ],
+  },
+  policies: [
+    // Regras específicas para o canal MCP (também editáveis por empresa no Studio)
+    { match: { channel: 'mcp', kind: 'delete' }, mode: 'deny', final: true },
+  ],
+})
+```
+
+Como o MCP respeita as políticas:
+- **Canal `mcp`:** toda chamada MCP recebe `channel: 'mcp'`, então regras de política da aplicação e de cada empresa se aplicam com isolamento total.
+- **Padrão seguro (`fail-closed`):** ações em modo `deny` ou `ask` não executam sozinhas pelo MCP; `read` é livre e alterações só passam quando uma regra (da aplicação ou da empresa, respeitando `tenantOverridable` e `final`) libera `mode: 'auto'` para `channel: 'mcp'`. Com `readOnly: true`, nada além de `read` fica visível ou executável.
+- **Preferências da empresa:** `settings.instructions` (editadas no Studio) são somadas às `mcp.instructions` e enviadas no handshake `initialize`.
+- **Fora do NestJS:** use `createMcpServer(...)` (ou `createDolfinhos({ ..., mcp })`) com `toFetchMcpHandler` / `toNodeMcpHandler`.
+
+Para conectar a partir do Claude Code, Gemini CLI, Cursor ou outro cliente MCP:
+
+```json
+{
+  "mcpServers": {
+    "sistema-de-obras": {
+      "url": "https://sua-api.com/dolfinhos/mcp",
+      "headers": {
+        "Authorization": "Bearer <token-do-usuario>"
+      }
+    }
+  }
+}
+```
 
 ### Studio
 

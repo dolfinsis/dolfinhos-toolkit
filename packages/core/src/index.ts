@@ -1,4 +1,4 @@
-export { defineTool, HANDOFF_PREFIX, modelInputSchema } from './tool.js';
+export { defineTool, HANDOFF_PREFIX, modelInputSchema, toolJsonSchema } from './tool.js';
 export type { CapabilityKind, CapabilityMeta, DolfinhosTool, RiskLevel, ScreenContext, ServerContext, ToolCallMeta, ToolDefinition } from './tool.js';
 export { createPod, handoffToolName, selectCapabilities } from './pod.js';
 export type { AgentConfig, AgentModelSettings, CapabilitySelector, Pod, PodConfig, PromptArgs, Resolvable } from './pod.js';

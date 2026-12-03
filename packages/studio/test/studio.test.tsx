@@ -115,6 +115,20 @@ describe('Dolfinhos Studio', () => {
     expect(server.settings().automations).toHaveLength(1);
   });
 
+  it('permite criar regra específica para o canal MCP', async () => {
+    const server = fakeServer();
+    renderStudio(server, { defaultSection: 'behavior' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Nova regra' }));
+    const form = screen.getByRole('group', { name: 'Nova regra' });
+    fireEvent.change(within(form).getByLabelText('Para quê'), { target: { value: 'kind:create' } });
+    fireEvent.change(within(form).getByLabelText('Canal'), { target: { value: 'mcp' } });
+    fireEvent.change(within(form).getByLabelText('Decisão'), { target: { value: 'auto' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Adicionar regra' }));
+    expect(screen.getByText('no canal MCP · Criar')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar alterações' }));
+    await waitFor(() => expect(server.settings().rules).toEqual([{ mode: 'auto', match: { kind: 'create', channel: 'mcp' } }]));
+  });
+
   it('chave de IA: testa antes de salvar, mostra o erro do provedor e depois só o final da chave', async () => {
     const server = fakeServer();
     renderStudio(server, { section: 'keys' });

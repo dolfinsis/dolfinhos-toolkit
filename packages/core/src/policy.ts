@@ -8,8 +8,8 @@ export type Actor =
   | { type: 'user'; id: string; tenantId?: string | null; name?: string; roles?: string[] }
   | { type: 'service'; id: string; tenantId?: string | null; name?: string; roles?: string[]; scopes?: string[] };
 
-/** Onde a conversa acontece: painel da aplicação, bot de cliente, tarefa em segundo plano... */
-export type Channel = 'app' | 'bot' | 'task' | 'api' | (string & {});
+/** Onde a conversa ou chamada acontece: painel da aplicação, bot de cliente, tarefa em segundo plano, MCP... */
+export type Channel = 'app' | 'bot' | 'task' | 'api' | 'mcp' | (string & {});
 
 /** O que a IA pode fazer com uma capacidade. */
 export type PolicyMode = 'auto' | 'ask' | 'deny';

@@ -5,6 +5,7 @@ export type {
   ChatResult,
   Dolfinhos,
   DolfinhosConfig,
+  DolfinhosMcpOptions,
   FailureStatus,
   HandleArgs,
   HandleResult,
@@ -15,5 +16,20 @@ export type {
 } from './client.js';
 export { createDolfinhosHandler } from './handler.js';
 export type { DolfinhosHandler, DolfinhosHandlerOptions } from './handler.js';
-export { sendNodeResponse, toFetchHandler, toNodeHandler, toResponse } from './adapters.js';
+export { createMcpServer, MCP_PROTOCOL_VERSIONS } from './mcp.js';
+export type {
+  McpHandleArgs,
+  McpHandleResult,
+  McpOAuthConfig,
+  McpPromptArg,
+  McpPromptDefinition,
+  McpPromptMessage,
+  McpResourcesOptions,
+  McpServer,
+  McpServerConfig,
+  McpToolAnnotations,
+  McpToolCallResult,
+  McpToolDescriptor,
+} from './mcp.js';
+export { sendNodeMcpResponse, sendNodeResponse, toFetchHandler, toFetchMcpHandler, toMcpResponse, toNodeHandler, toNodeMcpHandler, toResponse } from './adapters.js';
 export type { FetchHandlerOptions, NodeHandlerOptions } from './adapters.js';

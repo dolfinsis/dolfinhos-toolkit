@@ -1,7 +1,18 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ModelConfigError, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
-import { createDolfinhos, CredentialValidationError, sendNodeResponse, SettingsValidationError, type Dolfinhos, type RunFinishedInfo, type TriggerDefinition } from '@dolfinhos/server';
+import {
+  createDolfinhos,
+  CredentialValidationError,
+  sendNodeMcpResponse,
+  sendNodeResponse,
+  SettingsValidationError,
+  type Dolfinhos,
+  type DolfinhosMcpOptions,
+  type McpServer,
+  type RunFinishedInfo,
+  type TriggerDefinition,
+} from '@dolfinhos/server';
 import {
   Body,
   type CanActivate,
@@ -31,6 +42,17 @@ import { z } from 'zod';
 
 export const DOLFINHOS_OPTIONS = Symbol('DOLFINHOS_OPTIONS');
 
+export interface NestMcpOptions<TCtx extends NestDolfinhosContext = NestDolfinhosContext>
+  extends Omit<DolfinhosMcpOptions<TCtx>, 'tools'> {
+  /**
+   * Contexto específico para requisições do endpoint MCP (ex.: API key / Personal Access Token).
+   * Sem ele, usa a mesma função `context` do `DolfinhosModule`.
+   */
+  context?: (request: any) => TCtx | null | Promise<TCtx | null>;
+  /** Tools extras expostas no MCP além das rotas descobertas e das tools do `pod`. */
+  tools?: DolfinhosTool<TCtx>[] | ((args: PodFactoryArgs<TCtx>) => DolfinhosTool<TCtx>[]);
+}
+
 export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = NestDolfinhosContext> {
   /**
    * Monta o contexto seguro a partir da requisição já autenticada pela
@@ -38,10 +60,19 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
    * `tenantId`/`userId`.
    */
   context: (request: any) => TCtx | null | Promise<TCtx | null>;
-  /** Monta os agentes a partir das capacidades descobertas. */
-  pod: (args: PodFactoryArgs<TCtx>) => Pod<TCtx>;
+  /**
+   * Monta os agentes a partir das capacidades descobertas.
+   * Opcional quando usado apenas como servidor MCP (`mcp`).
+   */
+  pod?: (args: PodFactoryArgs<TCtx>) => Pod<TCtx>;
   /** Outros pods (ex.: o bot de atendimento), por nome. */
   pods?: (args: PodFactoryArgs<TCtx>) => Record<string, Pod<TCtx>>;
+  /**
+   * Expõe as capacidades descobertas, preferências, regras, base de conhecimento
+   * e auditoria como um servidor MCP em `POST /<path>/mcp` (Streamable HTTP).
+   * Passe `true` ou opções (`readOnly`, `instructions`, `mode`, `prompts`…).
+   */
+  mcp?: boolean | NestMcpOptions<TCtx>;
   /**
    * Contexto de um ator de serviço (bot, automação), com as credenciais com
    * que ele chama a API. Necessário para a caixa de aprovações e os eventos.
@@ -61,7 +92,8 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
   triggers?: TriggerDefinition[];
   /** Quem decide os pedidos da caixa de aprovações. Padrão: `canManage`. */
   canApprove?: (ctx: TCtx) => boolean;
-  memory: MemoryAdapter;
+  /** Armazenamento de sessões. Obrigatório quando `pod` é informado. */
+  memory?: MemoryAdapter;
   settings?: SettingsStore;
   audit?: AuditStore;
   auditReads?: boolean;
@@ -162,18 +194,32 @@ export class DolfinhosService implements OnApplicationBootstrap {
       warn,
     });
     this.capabilities = buildCapabilities(routes, { call: this.call, fileOverrides: fromFile, ...(options.overrides ? { overrides: options.overrides } : {}), warn });
-    const factoryArgs = { capabilities: this.capabilities.map((c) => c.tool), call: this.call, moduleRef: this.moduleRef };
-    const pod = options.pod(factoryArgs);
+    const discoveredTools = this.capabilities.map((c) => c.tool);
+    const factoryArgs = { capabilities: discoveredTools, call: this.call, moduleRef: this.moduleRef };
+    const pod = options.pod?.(factoryArgs);
     const pods = options.pods?.(factoryArgs);
-    // Nomes conhecidos: rotas descobertas e as tools próprias dos agentes de todos os pods.
+    const mcpOption: boolean | DolfinhosMcpOptions<NestDolfinhosContext> | undefined =
+      options.mcp === true
+        ? true
+        : options.mcp
+          ? (() => {
+              const { context: _ctx, tools, ...rest } = options.mcp;
+              const resolvedTools = typeof tools === 'function' ? tools(factoryArgs) : tools;
+              return { ...rest, ...(resolvedTools ? { tools: resolvedTools } : {}) };
+            })()
+          : undefined;
+    // Nomes conhecidos: rotas descobertas, tools próprias dos agentes e tools extras do MCP.
     const known = new Set(this.capabilities.map((c) => c.name));
-    for (const p of [pod, ...Object.values(pods ?? {})]) for (const agent of p.agents.values()) for (const t of agent.tools ?? []) known.add(t.name);
+    for (const p of [...(pod ? [pod] : []), ...Object.values(pods ?? {})]) for (const agent of p.agents.values()) for (const t of agent.tools ?? []) known.add(t.name);
+    if (typeof mcpOption === 'object' && mcpOption?.tools) for (const t of mcpOption.tools) known.add(t.name);
     warnUnknownCapabilities(options.policies ?? [], known);
     const moduleRef = this.moduleRef;
     const { serviceContext, onRunFinished } = options;
     this.dolfinhos = createDolfinhos({
-      pod,
+      ...(pod ? { pod } : {}),
       ...(pods ? { pods } : {}),
+      capabilities: discoveredTools,
+      ...(mcpOption ? { mcp: mcpOption } : {}),
       ...(serviceContext
         ? {
             // Bots e automações chamam a API com as credenciais que a aplicação dá ao ator de serviço.
@@ -186,7 +232,7 @@ export class DolfinhosService implements OnApplicationBootstrap {
       ...(onRunFinished ? { onRunFinished: (info: RunFinishedInfo<NestDolfinhosContext>) => onRunFinished({ ...info, moduleRef }) } : {}),
       ...(options.events ? { events: options.events } : {}),
       ...(options.triggers ? { triggers: options.triggers } : {}),
-      memory: options.memory,
+      ...(options.memory ? { memory: options.memory } : {}),
       ...(options.settings ? { settings: options.settings } : {}),
       ...(options.audit ? { audit: options.audit } : {}),
       ...(options.usage ? { usage: options.usage } : {}),
@@ -209,22 +255,47 @@ export class DolfinhosService implements OnApplicationBootstrap {
     }
   }
 
-  /** O cliente do Dolfinhos (chat, approve, task, settings, audit...). */
+  /** O cliente do Dolfinhos (chat, approve, task, settings, audit, mcp...). */
   get client(): Dolfinhos<NestDolfinhosContext> {
     if (!this.dolfinhos) throw new Error('Dolfinhos ainda não iniciou: use depois do bootstrap da aplicação.');
     return this.dolfinhos;
+  }
+
+  /** Servidor MCP da aplicação, quando `mcp` está configurado. */
+  get mcp(): McpServer<NestDolfinhosContext> | undefined {
+    return this.client.mcp;
+  }
+
+  /** Indica se a aplicação configurou um `pod` de chat/agentes (falso no modo só-MCP). */
+  get hasPod(): boolean {
+    return Boolean(this.options.pod);
   }
 
   /** Contexto seguro de uma requisição HTTP autenticada, com as credenciais para agir como o usuário. */
   async contextFromRequest(request: { headers: Record<string, string | string[] | undefined> }): Promise<NestDolfinhosContext | null> {
     const ctx = await this.options.context(request);
     if (!ctx) return null;
+    const credentials = this.forwardedCredentials(request);
+    return { channel: 'app', ...ctx, credentials: { ...credentials, ...ctx.credentials } };
+  }
+
+  /** Contexto seguro de uma requisição MCP (sempre com `channel: 'mcp'`). */
+  async mcpContextFromRequest(request: { headers: Record<string, string | string[] | undefined> }): Promise<NestDolfinhosContext | null> {
+    const customContext = typeof this.options.mcp === 'object' ? this.options.mcp.context : undefined;
+    const ctx = await (customContext ?? this.options.context)(request);
+    if (!ctx) return null;
+    const credentials = this.forwardedCredentials(request);
+    return { ...ctx, channel: 'mcp', credentials: { ...credentials, ...ctx.credentials } };
+  }
+
+  private forwardedCredentials(request: { headers: Record<string, string | string[] | undefined> }) {
     const credentials: Record<string, string> = {};
-    for (const name of this.options.forwardHeaders ?? ['authorization', 'cookie']) {
+    for (const rawName of this.options.forwardHeaders ?? ['authorization', 'cookie']) {
+      const name = rawName.toLowerCase();
       const value = request.headers[name];
       if (typeof value === 'string') credentials[name] = value;
     }
-    return { channel: 'app', ...ctx, credentials: { ...credentials, ...ctx.credentials } };
+    return credentials;
   }
 
   canManage(ctx: NestDolfinhosContext) {
@@ -341,6 +412,7 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
     /** Painel: nova mensagem ou decisão de aprovação, respondida em SSE. */
     @Post()
     async chat(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      if (!this.service.hasPod) return json(res, 404, { error: { code: 'not_found', message: 'Chat não habilitado nesta aplicação.' } });
       const ctx = await this.service.contextFromRequest(req);
       if (!ctx) return json(res, 401, UNAUTHORIZED);
       await sendNodeResponse(nodeResponse(res), await this.service.client.handle({ body, ctx }));
@@ -349,24 +421,83 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
     /** Histórico de uma sessão, para restaurar o painel. */
     @Get()
     async history(@Req() req: any, @Res() res: unknown, @Query('sessionId') sessionId: string) {
+      if (!this.service.hasPod) return json(res, 404, { error: { code: 'not_found', message: 'Chat não habilitado nesta aplicação.' } });
       const ctx = await this.service.contextFromRequest(req);
       if (!ctx) return json(res, 401, UNAUTHORIZED);
       if (!sessionId) return json(res, 400, { error: { code: 'bad_request', message: 'Informe sessionId.' } });
       await sendNodeResponse(nodeResponse(res), await this.service.client.history({ sessionId, ctx }));
     }
 
-    /** Catálogo descoberto, com o que a política decide para quem pergunta. */
+    /** Catálogo descoberto + tools customizadas, com tipo e risco. */
     @Get('capabilities')
     async capabilities(@Req() req: any, @Res() res: unknown) {
       const ctx = await this.service.contextFromRequest(req);
       if (!ctx) return json(res, 401, UNAUTHORIZED);
       if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
-      const info = new Map(this.service.client.capabilities().map((c) => [c.name, c]));
+      const discovered = new Map(this.service.capabilities.map((c) => [c.name, c]));
       json(
         res,
         200,
-        this.service.capabilities.map(({ name, route }) => ({ ...info.get(name), http: `${route.method} ${route.path}`, handler: `${route.controller}.${route.handler}` })),
+        this.service.client.capabilities().map((cap) => {
+          const match = discovered.get(cap.name);
+          return match
+            ? { ...cap, http: `${match.route.method} ${match.route.path}`, handler: `${match.route.controller}.${match.route.handler}` }
+            : cap;
+        }),
       );
+    }
+
+    /** Endpoint MCP (Streamable HTTP stateless) para Claude, Gemini, Cursor e outros clientes. */
+    @Post('mcp')
+    async mcpPost(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      const mcp = this.service.mcp;
+      if (!mcp) return json(res, 404, { error: { code: 'not_found', message: 'MCP não habilitado nesta aplicação.' } });
+      const ctx = await this.service.mcpContextFromRequest(req);
+      if (!ctx) {
+        const out = nodeResponse(res);
+        const wwwAuth = mcp.oauth
+          ? { 'www-authenticate': `Bearer resource_metadata="${mcp.oauth.resourceMetadataUrl ?? `${mcp.oauth.resource.replace(/\/$/, '')}/.well-known/oauth-protected-resource`}"` }
+          : {};
+        out.writeHead(401, { 'content-type': 'application/json; charset=utf-8', ...wwwAuth });
+        out.end(JSON.stringify(UNAUTHORIZED));
+        return;
+      }
+      const out = nodeResponse(res);
+      const abort = new AbortController();
+      const onClose = () => {
+        if (!out.writableFinished) abort.abort();
+      };
+      out.on('close', onClose);
+      try {
+        const protocolHeader = req.headers?.['mcp-protocol-version'];
+        const originHeader = req.headers?.origin;
+        const result = await mcp.handle({
+          body,
+          ctx,
+          protocolVersion: typeof protocolHeader === 'string' ? protocolHeader : null,
+          origin: typeof originHeader === 'string' ? originHeader : null,
+          signal: abort.signal,
+        });
+        sendNodeMcpResponse(out, result);
+      } finally {
+        out.off('close', onClose);
+      }
+    }
+
+    @Get('mcp')
+    mcpGet(@Res() res: unknown) {
+      if (!this.service.mcp) return json(res, 404, { error: { code: 'not_found', message: 'MCP não habilitado nesta aplicação.' } });
+      const out = nodeResponse(res);
+      out.writeHead(405, { 'content-type': 'application/json; charset=utf-8', allow: 'POST' });
+      out.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Use POST para requisições MCP.' } }));
+    }
+
+    @Delete('mcp')
+    mcpDelete(@Res() res: unknown) {
+      if (!this.service.mcp) return json(res, 404, { error: { code: 'not_found', message: 'MCP não habilitado nesta aplicação.' } });
+      const out = nodeResponse(res);
+      out.writeHead(405, { 'content-type': 'application/json; charset=utf-8', allow: 'POST' });
+      out.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Servidor MCP stateless: sessões não são mantidas.' } }));
     }
 
     /** Títulos e descrições propostos pelo modelo, para o `dolfinhos generate` gravar. */
