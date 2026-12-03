@@ -1,6 +1,6 @@
 {
   "name": "@dolfinhos/core",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Motor de agentes host-aware: pods, handoffs, tools com Zod e aprovação humana.",
   "license": "MIT",
   "keywords": [
