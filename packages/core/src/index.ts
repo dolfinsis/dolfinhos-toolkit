@@ -55,6 +55,8 @@ export {
 export type { MemoryDeny, MemoryItem, MemoryItemInput, MemoryItemQuery, MemoryItemStore, MemoryKind, MemoryScope, MemoryStatus } from './memory-items.js';
 export { API_KEY_PATTERN, createInMemoryCredentialStore, last4, redactSecrets } from './credentials.js';
 export type { CredentialInfo, CredentialStore } from './credentials.js';
+export { ConnectorOffError, connectorKey, connectorTools, defineConnector, readConnector } from './connectors.js';
+export type { ConnectorDefinition, ConnectorField, ConnectorSetup, ConnectorValues } from './connectors.js';
 export { createModelRouter, MissingModelError, ModelConfigError } from './models.js';
 export type { ActiveModels, ModelProviderDef, ModelRouter, ModelRouterConfig } from './models.js';
 export { boardTools, createInMemoryTaskStore, MAX_TASK_NOTES, MAX_TASK_RUNS, TaskConflictError, taskInputSchema, taskView } from './board.js';
