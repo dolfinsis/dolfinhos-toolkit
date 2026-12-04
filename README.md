@@ -11,6 +11,7 @@ A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a
 | `@dolfinhos/nestjs` | Descobre as rotas da aplicação NestJS e as transforma em capacidades; `DolfinhosService` e endpoint `/dolfinhos/mcp` |
 | `@dolfinhos/react` | `DolfinhosProvider` e `useDolfinhos()`, sem componentes visuais |
 | `@dolfinhos/studio` | Telas de administração prontas: aprovações, operadores, regras, automações, conhecimento, memória, custos, auditoria |
+| `@dolfinhos/connectors` | Conectores: internet com proteção SSRF, APIs com OpenAPI, servidores MCP externos, WhatsApp (API oficial e Evolution API) e e-mail por SMTP |
 | `@dolfinhos/avatar` | Rosto dos operadores em SVG: forma arredondada em contorno, só com olhos, com expressões que seguem o que o agente está fazendo |
 | `@dolfinhos/providers` | DeepSeek, Claude e ChatGPT prontos: modelo com a chave da empresa, teste de chave e lista de modelos |
 | `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento e memória em Postgres |
@@ -494,7 +495,8 @@ O primeiro compila, testa e simula a publicação; o segundo publica de verdade.
 - **Fase C (feita):** bots de cliente com ator de serviço, caixa de aprovações, eventos com gatilhos da aplicação e automações escritas pela empresa.
 - **Fase D (feita):** base de conhecimento, memória de longo prazo, uso e custos com limite mensal, Studio de administração e pacotes prontos para o npm.
 - **Fase E (feita):** operadores cadastrados por empresa, com rosto, função e restrições; o chefe aciona e propõe operadores; aba Operadores no Studio.
-- **Próximas:** conectores (cliente MCP, OpenAPI, internet, WhatsApp, e-mail), memória de processos, agenda e fila, e o modo servidor separado para backends Java. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
+- **Fase F (feita em parte):** `@dolfinhos/connectors` com internet protegida contra SSRF, importador OpenAPI, cliente MCP, WhatsApp (API oficial e Evolution API) e envio de e-mail por SMTP. Faltam receber e-mail (IMAP) e o OAuth2 no cofre de credenciais.
+- **Próximas:** memória de processos, agenda e fila, análise, e o modo servidor separado para backends Java. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
 
 ## Licença
 

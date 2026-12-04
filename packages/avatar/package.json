@@ -1,7 +1,7 @@
 {
   "name": "@dolfinhos/avatar",
   "version": "0.4.0",
-  "description": "Rostos dos operadores do Dolfinhos: cabeça de robô minimalista em SVG, só com olhos, com expressões.",
+  "description": "Rostos dos operadores do Dolfinhos em SVG: formas arredondadas em contorno, só com olhos, com expressões.",
   "license": "MIT",
   "keywords": [
     "dolfinhos",
