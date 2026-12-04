@@ -22,7 +22,7 @@ export interface GenerateResult {
   failed: string[];
 }
 
-async function request(fetchImpl: typeof fetch, url: string, token: string, init: RequestInit = {}) {
+export async function request(fetchImpl: typeof fetch, url: string, token: string, init: RequestInit = {}) {
   const res = await fetchImpl(url, { ...init, headers: { authorization: token.startsWith('Bearer ') ? token : `Bearer ${token}`, 'content-type': 'application/json' } });
   const body = await res.json().catch(() => null);
   if (!res.ok) {

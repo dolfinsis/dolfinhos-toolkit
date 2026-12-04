@@ -1,7 +1,8 @@
-import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { existsSync, statSync } from 'node:fs';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { caseFileName, recordEval, runEvals, type EvalCaseFile } from './eval.js';
 import { generate } from './generate.js';
 import { NEST_CONFIG_TEMPLATE } from './templates.js';
 
@@ -15,14 +16,29 @@ Uso:
       Pergunta à aplicação rodando quais ações ela tem e escreve títulos e
       descrições para as que faltam no arquivo. Revise e versione o arquivo.
       O token também pode vir de DOLFINHOS_TOKEN.
+
+  dolfinhos eval record --url <...> --token <...> --session <id> [--name "cancelar pedido pago"] [--out evals/<nome>.json]
+      Grava uma conversa como caso de avaliação: o que a IA respondeu, o
+      resultado de cada ação e o que aconteceu com cada uma. As saídas das
+      ações vão no arquivo (chaves são tiradas): revise antes de versionar,
+      pode haver dados de clientes.
+
+  dolfinhos eval run --url <...> --token <...> [pasta ou arquivos; padrão: evals]
+      Repete os casos na aplicação de agora, sem chamar a IA nem rodar nada
+      de verdade, e mostra o que mudou (regra que passou a barrar, parâmetro
+      que mudou, ação que sumiu). Sai com código 1 se algum caso mudou: use
+      no CI depois de mexer em regras, ferramentas ou operadores.
 `;
 
 async function main(argv: string[]) {
   // `dolfinhos --help` não tem comando: tudo é opção.
   const [command, ...rest] = argv[0]?.startsWith('-') ? ['help', ...argv] : argv;
-  const { values } = parseArgs({
+  const { values, positionals } = parseArgs({
     args: rest,
+    allowPositionals: true,
     options: {
+      session: { type: 'string' },
+      name: { type: 'string' },
       url: { type: 'string' },
       token: { type: 'string' },
       out: { type: 'string' },
@@ -74,9 +90,58 @@ Próximos passos:
     return 0;
   }
 
+  if (command === 'eval') {
+    const [sub, ...paths] = positionals;
+    const url = values.url;
+    const token = values.token ?? process.env.DOLFINHOS_TOKEN;
+    if ((sub !== 'record' && sub !== 'run') || !url || !token) {
+      console.error(sub === 'record' || sub === 'run' ? 'Informe --url e --token (ou DOLFINHOS_TOKEN).\n' : 'Use "dolfinhos eval record" ou "dolfinhos eval run".\n');
+      console.log(HELP);
+      return 1;
+    }
+    if (sub === 'record') {
+      if (!values.session) {
+        console.error('Informe --session com o id da conversa.');
+        return 1;
+      }
+      const evalCase = await recordEval({ url, token, sessionId: values.session, ...(values.name ? { name: values.name } : {}) });
+      const out = resolve(values.out ?? join('evals', caseFileName(evalCase.name)));
+      if (existsSync(out)) {
+        console.error(`Já existe ${out}. Use --out para outro arquivo.`);
+        return 1;
+      }
+      await mkdir(dirname(out), { recursive: true });
+      await writeFile(out, `${JSON.stringify(evalCase, null, 2)}\n`);
+      console.log(`Caso gravado em ${out}.\nRevise o arquivo antes de versionar: as saídas das ações podem ter dados de clientes.`);
+      return 0;
+    }
+    const files = await caseFiles(paths.length ? paths : ['evals']);
+    if (!files.length) {
+      console.error('Nenhum caso encontrado. Grave um com "dolfinhos eval record".');
+      return 1;
+    }
+    const cases = await Promise.all(files.map(async (f) => JSON.parse(await readFile(f, 'utf8')) as EvalCaseFile));
+    const { reports, failed } = await runEvals({ url, token, cases, log: (line) => console.log(line) });
+    console.log(`\n${reports.length - failed} de ${reports.length} casos iguais à gravação.`);
+    if (failed) console.log('Se a mudança foi de propósito, grave o caso de novo.');
+    return failed ? 1 : 0;
+  }
+
   console.error(`Comando desconhecido: ${command}\n`);
   console.log(HELP);
   return 1;
+}
+
+/** Arquivos .json das pastas e arquivos informados, em ordem. */
+async function caseFiles(paths: string[]) {
+  const files: string[] = [];
+  for (const p of paths.map((x) => resolve(x))) {
+    if (!existsSync(p)) continue;
+    if (!statSync(p).isDirectory()) {
+      if (p.endsWith('.json')) files.push(p);
+    } else files.push(...(await readdir(p)).filter((f) => f.endsWith('.json')).sort().map((f) => join(p, f)));
+  }
+  return files;
 }
 
 main(process.argv.slice(2)).then(
