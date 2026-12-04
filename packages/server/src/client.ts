@@ -44,6 +44,11 @@ import {
   type TaskStore,
   type ReportStore,
   type ScheduledReport,
+  operatorCatalogIssues,
+  syncCatalog,
+  type CatalogDiff,
+  type CatalogStore,
+  type OperatorCatalogIssue,
   recordEval,
   runEval,
   type EvalCase,
@@ -222,6 +227,11 @@ export interface DolfinhosConfig<TCtx extends object = ServerContext> {
    * adiada. Dê `boardTools` ao chefe e aos operadores para eles atualizarem.
    */
   board?: TaskStore;
+  /**
+   * Foto das capacidades entre subidas: `catalog.sync()` aponta o que entrou,
+   * saiu ou mudou de risco, e `catalog.changes()` mostra no Studio.
+   */
+  catalog?: CatalogStore;
   /** Guarda o resultado das tarefas da agenda marcadas como relatório (`report: true`). */
   reports?: ReportStore;
   /** Chamado a cada relatório guardado: mande por e-mail ou WhatsApp para quem a aplicação quiser. */
@@ -452,6 +462,13 @@ export interface Dolfinhos<TCtx extends object = ServerContext> {
     /** Lança `ModelConfigError` com a mensagem para a pessoa. */
     configure(tenantId: string | null, choice: unknown, actor?: Actor): Promise<TenantModelConfig>;
     reset(tenantId: string | null, actor?: Actor): Promise<void>;
+  };
+  /** Diferença de capacidades entre subidas da aplicação. */
+  catalog: {
+    /** Compara as capacidades de agora com a última foto e guarda (o NestJS chama ao subir). `null`: nada mudou ou primeira vez. */
+    sync(): Promise<CatalogDiff | null>;
+    /** Mudanças recentes e os operadores da empresa que perderam ações. */
+    changes(tenantId: string | null): Promise<{ history: CatalogDiff[]; operators: OperatorCatalogIssue[] }>;
   };
   /** Relatórios da agenda, mais recentes primeiro. */
   reports: {
@@ -706,6 +723,8 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     if (!resolved) throw new Error('Dolfinhos: nenhum `pod` configurado.');
     return resolved;
   };
+  /** Todas as capacidades dos pods (sem repetir nome). */
+  const allTools = () => [...new Map(Object.values(pods).flatMap((p) => p.catalog.map((t) => [t.name, t] as const))).values()];
   // Caixa de aprovações: só sessões de bots e automações (o usuário do painel decide as próprias).
   const forInbox = (state: SessionState) => state.actor?.type === 'service';
   for (const name of Object.keys(config.pods ?? {})) {
@@ -1883,6 +1902,17 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         if (!config.models) return;
         await config.models.reset(tenantId);
         await auditCredential(tenantId, actor, 'modelos', 'delete', { modelos: 'automático' });
+      },
+    },
+
+    catalog: {
+      async sync() {
+        return config.catalog ? syncCatalog(config.catalog, allTools()) : null;
+      },
+      async changes(tenantId) {
+        const history = config.catalog ? ((await config.catalog.get())?.history ?? []) : [];
+        const operators = config.operators ? operatorCatalogIssues(await config.operators.list(tenantId), allTools()) : [];
+        return { history, operators };
       },
     },
 
