@@ -6,6 +6,8 @@ export { createPostgresUsageStore, createUsageTableSQL } from './usage.js';
 export { createKnowledgeTablesSQL, createPostgresFactStore, createPostgresKnowledgeStore } from './knowledge.js';
 export { createCredentialsTableSQL, createPostgresCredentialStore } from './credentials.js';
 export { createOperatorsTableSQL, createPostgresOperatorStore } from './operators.js';
+export { createMemoryItemsTableSQL, createPostgresMemoryItemStore } from './memory-items.js';
+export type { PostgresMemoryItemOptions } from './memory-items.js';
 export type { PostgresCredentialOptions } from './credentials.js';
 
 /**
