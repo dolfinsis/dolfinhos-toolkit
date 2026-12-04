@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { ModelConfigError, OperatorConflictError, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
+import { ModelConfigError, OperatorConflictError, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
 import {
   createDolfinhos,
   CredentialValidationError,
@@ -25,6 +25,7 @@ import {
   Param,
   type DynamicModule,
   type OnApplicationBootstrap,
+  type OnApplicationShutdown,
   Post,
   Put,
   Query,
@@ -109,6 +110,18 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
    * revisa propostas, cria e apaga; cada pessoa vê e apaga as preferências dela.
    */
   memoryItems?: MemoryItemStore;
+  /**
+   * Fila durável (ex.: `createPostgresJobQueue`): bots, automações e agenda
+   * rodam fora do pedido HTTP, com repetição. Necessária para a agenda.
+   */
+  queue?: JobQueue;
+  /** Trabalhos próprios da aplicação na mesma fila, por tipo. */
+  jobs?: Record<string, (job: Job) => Promise<void>>;
+  /**
+   * Roda a fila neste processo. Padrão: sim, quando há `queue`. Desligue nas
+   * instâncias que só atendem HTTP se tiver um processo só para trabalhos.
+   */
+  worker?: boolean | { pollMs?: number; limit?: number };
   /** Grava episódios ao fim das execuções que alteraram algo (veja `createDolfinhos`). */
   episodes?: NonNullable<Parameters<typeof createDolfinhos>[0]['episodes']>;
   /**
@@ -179,8 +192,9 @@ export interface PodFactoryArgs<TCtx extends NestDolfinhosContext> {
  * `this.ai.client.task({ ctx, instruction })`.
  */
 @Injectable()
-export class DolfinhosService implements OnApplicationBootstrap {
+export class DolfinhosService implements OnApplicationBootstrap, OnApplicationShutdown {
   private dolfinhos?: Dolfinhos<NestDolfinhosContext>;
+  private worker?: { stop(): Promise<void> };
   /** Capacidades descobertas na inicialização. */
   capabilities: DiscoveredCapability[] = [];
   /** Chama a própria API como o ator do contexto (útil para montar contexto de tela, por exemplo). */
@@ -252,6 +266,8 @@ export class DolfinhosService implements OnApplicationBootstrap {
       ...(options.knowledge ? { knowledge: options.knowledge } : {}),
       ...(options.facts ? { facts: options.facts } : {}),
       ...(options.memoryItems ? { memoryItems: options.memoryItems } : {}),
+      ...(options.queue ? { queue: options.queue } : {}),
+      ...(options.jobs ? { jobs: options.jobs } : {}),
       ...(options.episodes ? { episodes: options.episodes } : {}),
       ...(options.operators ? { operators: options.operators } : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
@@ -264,11 +280,20 @@ export class DolfinhosService implements OnApplicationBootstrap {
       ...(options.onError ? { onError: options.onError } : {}),
     });
     if (options.migrate !== false) {
-      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.memoryItems, options.operators, options.credentials?.store]) {
+      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.memoryItems, options.queue, options.operators, options.credentials?.store]) {
         const migrate = (store as { migrate?: () => Promise<void> } | undefined)?.migrate;
         if (migrate) await migrate.call(store).catch((e: unknown) => options.onError?.(e));
       }
     }
+    if (options.queue && options.worker !== false) {
+      const settings = typeof options.worker === 'object' ? options.worker : {};
+      this.worker = this.dolfinhos!.startWorker({ ...(settings.pollMs ? { pollMs: settings.pollMs } : {}), ...(settings.limit ? { limit: settings.limit } : {}) });
+    }
+  }
+
+  /** Espera a leva em andamento da fila terminar (use `app.enableShutdownHooks()`). */
+  async onApplicationShutdown() {
+    await this.worker?.stop();
   }
 
   /** O cliente do Dolfinhos (chat, approve, task, settings, audit, mcp...). */
@@ -591,6 +616,15 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       if (!ctx) return json(res, 401, UNAUTHORIZED);
       if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
       json(res, 200, this.service.client.events());
+    }
+
+    /** Próximo horário de cada agenda da empresa. */
+    @Get('schedules')
+    async schedules(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(res, 200, await this.service.client.schedules.upcoming(this.service.client.tenantOf(ctx)));
     }
 
     /** Operadores da empresa: quem administra vê todos; os outros, só os ativos (para mostrar nome e rosto). */

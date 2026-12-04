@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { createModelRouter, createInMemoryOperatorStore, createInMemoryAdapter, createInMemoryAuditStore, createInMemoryCredentialStore, createInMemoryFactStore,
-  createInMemoryMemoryItemStore, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
+  createInMemoryMemoryItemStore,
+  createInMemoryJobQueue, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
 import { Body, type CanActivate, Controller, Delete, Get, type ExecutionContext, Injectable, Module, Param, Patch, Post, Query, Req, SetMetadata, Sse, UnauthorizedException } from '@nestjs/common';
 import { APP_GUARD, NestFactory, Reflector } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
@@ -102,6 +103,8 @@ const options: DolfinhosModuleOptions<Ctx> = {
   knowledge: createInMemoryKnowledgeStore(),
   facts: createInMemoryFactStore(),
   memoryItems: createInMemoryMemoryItemStore(),
+  queue: createInMemoryJobQueue(),
+  worker: { pollMs: 20 },
   operators: createInMemoryOperatorStore(),
   credentials: { store: credentialStore, providers: { deepseek: { label: 'DeepSeek', validate: async (v) => (v.endsWith('ok') ? true : 'Chave recusada pelo provedor.') } } },
   models: createModelRouter({
@@ -275,6 +278,16 @@ describe('administração', () => {
     expect((await del(`/dolfinhos/facts/${contact.id}`, 'bia:AGENT')).status).toBe(403);
     expect((await del(`/dolfinhos/facts/${mine.id}`, 'bia:AGENT')).status).toBe(200);
     expect((await del(`/dolfinhos/facts/${mine.id}`, 'bia:AGENT')).status).toBe(404);
+
+    // Agenda: grava pelas configurações e mostra o próximo horário.
+    const put0 = (body: unknown, user = 'ana:ADMIN') => fetch(base + '/dolfinhos/settings', { method: 'PUT', headers: { authorization: `Bearer ${user}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect((await put0({ rules: [], schedules: [{ id: 'resumo', cron: '0 8 * * 1-5', instruction: 'Resuma os chamados abertos.' }] })).status).toBe(200);
+    expect((await put0({ rules: [], schedules: [{ id: 'resumo', cron: 'todo dia', instruction: 'Resuma os chamados abertos.' }] })).status).toBe(400);
+    expect((await get('/dolfinhos/schedules', 'bia:AGENT')).status).toBe(403);
+    const upcoming = await (await get('/dolfinhos/schedules')).json();
+    expect(upcoming).toEqual([{ id: 'resumo', nextRunAt: expect.stringMatching(/T11:00:00.000Z$/) }]);
+    expect(await options.queue!.list({ type: 'schedule' })).toMatchObject([{ runAt: upcoming[0].nextRunAt }]);
+    await put0({ rules: [] });
 
     // Memória de processos: quem administra revisa; cada pessoa vê e apaga só o que vale para ela.
     expect((await get('/dolfinhos/memory-items', 'bia:AGENT')).status).toBe(403);
