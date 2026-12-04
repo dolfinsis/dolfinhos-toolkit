@@ -1,6 +1,6 @@
 # Proposta: operadores virtuais
 
-Rascunho para discussão, de 04/12/2026. As fases E, F e G estão implementadas na branch `feat/operadores`; o resto ainda não.
+Rascunho para discussão, de 04/12/2026. As fases E, F e G estão implementadas na branch `feat/operadores`, e a H em parte; o resto ainda não.
 
 ## A ideia em uma frase
 
@@ -127,6 +127,8 @@ Prioridade de conectores, do que mais destrava para o que menos:
 - **Fila durável** plugável (Postgres primeiro, como `pg-boss`, para não exigir Redis): execuções de bot, automação e agenda saem do processo HTTP, com repetição e idempotência nos webhooks de entrada.
 - **Várias instâncias:** eventos SSE distribuídos por `LISTEN/NOTIFY` do Postgres (Redis opcional).
 - **Limites por operador:** chamadas por minuto, custo diário, máximo de ações por execução.
+
+> **Situação (04/12/2026):** parte implementada. Agenda por empresa e operador (cron de 5 campos com fuso, editada no Studio), fila durável (`JobQueue`, em memória e no Postgres com `for update skip locked`, repetição e chave de idempotência) e worker (`startWorker`, ligado sozinho no NestJS). `emit` e `enqueueChat` enfileiram quando há fila. Faltam missões, quadro de tarefas, eventos SSE entre instâncias e limites por operador.
 
 ### Fase I: análise e observabilidade
 

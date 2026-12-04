@@ -3,6 +3,7 @@ import {
   createPostgresAdapter,
   createPostgresAuditStore,
   createPostgresFactStore,
+  createPostgresJobQueue,
   createPostgresKnowledgeStore,
   createPostgresMemoryItemStore,
   createPostgresSettingsStore,
@@ -74,6 +75,8 @@ export const dolfinhosConfig: DolfinhosModuleOptions = {
   memoryItems,
   // Resumo do que cada pessoa fez com a IA, consultado quando o assunto volta.
   episodes: true,
+  // Fila no próprio Postgres: bots, automações e a agenda das empresas rodam fora do pedido HTTP.
+  queue: createPostgresJobQueue({ client: pool }),
   usage: createPostgresUsageStore({ client: pool }),
   // Preço por milhão de tokens, para a tela de custos e o limite mensal de cada empresa. Confira no seu provedor.
   pricing: { currency: 'USD', models: { 'gpt-4.1-mini': { input: 0.4, output: 1.6 } } },

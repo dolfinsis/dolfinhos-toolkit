@@ -14,7 +14,7 @@ A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a
 | `@dolfinhos/connectors` | Conectores: internet com proteção SSRF, APIs com OpenAPI, servidores MCP externos, WhatsApp (API oficial e Evolution API) e e-mail (SMTP e IMAP) e OAuth2 por empresa |
 | `@dolfinhos/avatar` | Rosto dos operadores em SVG: forma arredondada em contorno, só com olhos, com expressões que seguem o que o agente está fazendo |
 | `@dolfinhos/providers` | DeepSeek, Claude e ChatGPT prontos: modelo com a chave da empresa, teste de chave e lista de modelos |
-| `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento, memória e memória de processos em Postgres (`pgvector` opcional) |
+| `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento, memória, memória de processos (`pgvector` opcional) e fila de trabalhos em Postgres |
 | `@dolfinhos/cli` | `dolfinhos init` e `dolfinhos generate` |
 
 Publicado no npm em `@dolfinhos/*`.
@@ -324,6 +324,26 @@ O que um operador propõe fica esperando revisão na aba Memória do Studio (at�
 
 A busca no Postgres usa o full-text em português. Para buscar também por significado, passe `embeddings: { dimensions, embed }`: a tabela ganha a coluna do `pgvector` e a busca soma as duas notas. Sem isso, nenhuma extensão é necessária.
 
+### Agenda e fila
+
+Com uma fila, o trabalho pesado sai do pedido HTTP. `emit` e `enqueueChat` só enfileiram; um worker roda os trabalhos com repetição (30 s, 1 min, 2 min... até 1 h) e uma chave de idempotência descarta o mesmo webhook entregue duas vezes. A entrega é pelo menos uma vez. A fila do Postgres usa `for update skip locked`, então várias instâncias dividem o trabalho sem Redis.
+
+```ts
+DolfinhosModule.forRoot({
+  queue: createPostgresJobQueue({ client: pool }),
+  // worker: false nas instâncias que só atendem HTTP, se houver um processo só para a fila.
+});
+
+// No webhook do WhatsApp: responde 200 na hora; a resposta ao cliente sai no onRunFinished.
+for (const m of adapter.parse(JSON.parse(rawBody))) {
+  await dolfinhos.enqueueChat({ tenantId, actor: botActor, channel: 'bot', pod: 'bot', message: m.text, sessionKey: `whatsapp:${m.from}`, meta: { telefone: m.from }, key: `whatsapp:${m.id}` });
+}
+```
+
+Cada empresa monta a própria agenda no Studio (aba Automações): "dias úteis às 8h, liste os chamados parados há 48h", com o operador que faz o trabalho. É um cron de 5 campos no fuso da empresa (padrão `America/Sao_Paulo`, com horário de verão onde houver), no máximo a cada 5 minutos. A tarefa roda como ator de serviço `schedule:<id>`, com as regras de sempre; o que pede aprovação vai para a caixa. O próximo horário entra na fila antes de rodar, horários perdidos com o sistema parado são pulados e uma tarefa agendada que falhou não é repetida, para não fazer duas vezes. Fora do Nest, rode `dolfinhos.startWorker()` ou chame `dolfinhos.runJobs()` de um cron.
+
+Trabalhos da própria aplicação usam a mesma fila: `jobs: { sincronizar_erp: async (job) => ... }` e `queue.enqueue({ type: 'sincronizar_erp', ... })`.
+
 ### Uso e custos
 
 Cada execução registra tokens por modelo (inclusive os lidos do cache). Com uma tabela de preços, vira custo, e cada empresa pode ter um limite mensal: ao chegar nele, as execuções param antes de chamar o modelo, sem consumir aprovações pendentes.
@@ -526,7 +546,8 @@ O primeiro compila, testa e simula a publicação; o segundo publica de verdade.
 - **Fase E (feita):** operadores cadastrados por empresa, com rosto, função e restrições; o chefe aciona e propõe operadores; aba Operadores no Studio.
 - **Fase F (feita):** `@dolfinhos/connectors` com internet protegida contra SSRF, importador OpenAPI, cliente MCP, WhatsApp (API oficial e Evolution API), e-mail (envio por SMTP, leitura e resposta por IMAP) e OAuth2 por empresa com renovação automática (Google, Microsoft e outros).
 - **Fase G (feita):** memória de processos: procedimentos, restrições (com bloqueio garantido), preferências e episódios automáticos, por empresa, operador, pessoa ou cliente, com revisão no Studio e `pgvector` opcional.
-- **Próximas:** agenda e fila, análise, e o modo servidor separado para backends Java. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
+- **Fase H (em andamento):** feitos a agenda por empresa e operador, a fila durável no Postgres com repetição e idempotência, e o worker. Faltam missões, quadro de tarefas compartilhado, eventos entre instâncias e limites por operador.
+- **Próximas:** análise e o modo servidor separado para backends Java. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
 
 ## Licença
 
