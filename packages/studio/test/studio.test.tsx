@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DolfinhosStudio, StudioProvider, type ApprovalItem, type Settings } from '../src/index.js';
+import { DolfinhosStudio, StudioProvider, type ApprovalItem, type Operator, type Settings } from '../src/index.js';
 
 afterEach(cleanup);
 
@@ -20,6 +20,24 @@ function fakeServer() {
   ];
   const calls: Array<{ method: string; path: string; body: unknown }> = [];
   let key: string | null = null;
+  const op = (id: string, extra: Partial<Operator>): Operator => ({
+    id,
+    name: id,
+    role: 'x',
+    avatar: { shape: 'square', color: '#2563eb' },
+    capabilities: [],
+    restrictions: [],
+    status: 'active',
+    createdBy: { type: 'system', id: 'dolfinhos' },
+    version: 1,
+    createdAt: '2026-12-01T18:00:00.000Z',
+    updatedAt: '2026-12-01T18:00:00.000Z',
+    ...extra,
+  });
+  let operators: Operator[] = [
+    op('chefe', { name: 'Dolfinho', role: 'Operador-chefe' }),
+    op('cobranca', { name: 'Cobrança', role: 'Financeiro', status: 'proposed', reason: 'Segunda via toda semana.', capabilities: [{ tags: ['financeiro'] }] }),
+  ];
   let chosen: { provider: string; models: Record<string, string> } | null = null;
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
   const fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
@@ -38,7 +56,19 @@ function fakeServer() {
       settings = { ...body, updatedAt: '2026-12-01T19:00:00.000Z' };
       return json(settings);
     }
-    if (path === '/capabilities') return json([{ name: 'cards_remove', title: 'Excluir negócio', description: '', kind: 'delete', risk: 'high', tags: [] }]);
+    if (path === '/capabilities')
+      return json([
+        { name: 'cards_remove', title: 'Excluir negócio', description: '', kind: 'delete', risk: 'high', tags: [] },
+        { name: 'tickets_list', title: 'Ver chamados', description: '', kind: 'read', risk: 'low', tags: ['chamados'] },
+      ]);
+    if (path === '/operators' && method === 'GET') return json(operators);
+    if (path === '/operators' && method === 'POST') {
+      const current = operators.find((o) => o.id === body.id);
+      if (current && current.version !== body.version) return json({ error: { message: 'O operador foi alterado por outra pessoa.' } }, 409);
+      const saved = op(body.id ?? body.name.toLowerCase(), { ...current, ...body, version: (current?.version ?? 0) + 1, status: body.status ?? current?.status ?? 'active' });
+      operators = [...operators.filter((o) => o.id !== saved.id), saved];
+      return json(saved);
+    }
     if (path === '/events') return json([{ name: 'card.created', description: 'Um negócio foi criado' }]);
     if (path === '/models' && method === 'GET') {
       return json({
@@ -91,11 +121,46 @@ describe('Dolfinhos Studio', () => {
     const first = screen.getByRole('tab', { name: /Aprovações/ });
     first.focus();
     fireEvent.keyDown(first, { key: 'ArrowRight' });
-    const rules = screen.getByRole('tab', { name: 'Regras' });
-    expect(rules.getAttribute('aria-selected')).toBe('true');
-    expect(document.activeElement).toBe(rules);
-    fireEvent.keyDown(rules, { key: 'End' });
+    const team = screen.getByRole('tab', { name: 'Operadores' });
+    expect(team.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(team);
+    fireEvent.keyDown(team, { key: 'End' });
     expect(screen.getByRole('tab', { name: 'Auditoria' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('operadores: ativa a proposta do chefe e cria um operador com área e restrições', async () => {
+    const server = fakeServer();
+    renderStudio(server, { defaultSection: 'operators' });
+    expect(await screen.findByText('Motivo: Segunda via toda semana.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Ativar' }));
+    expect(await screen.findByText('Cobrança entrou na equipe.')).toBeTruthy();
+    expect(server.calls.find((c) => c.method === 'POST')!.body).toMatchObject({ id: 'cobranca', version: 1, status: 'active', capabilities: [{ tags: ['financeiro'] }] });
+    // O chefe não pode ser pausado nem arquivado pela tela.
+    expect(screen.getAllByRole('button', { name: 'Pausar' })).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Novo operador' }));
+    const form = screen.getByRole('form', { name: 'Novo operador' });
+    const create = within(form).getByRole('button', { name: 'Criar operador' }) as HTMLButtonElement;
+    fireEvent.change(within(form).getByLabelText('Nome'), { target: { value: 'Marina' } });
+    fireEvent.change(within(form).getByLabelText('Função'), { target: { value: 'Atendimento N1' } });
+    // Sem área, não cria: o operador não teria nenhuma ação.
+    expect(create.disabled).toBe(true);
+    fireEvent.click(await within(form).findByLabelText('chamados'));
+    fireEvent.click(within(form).getByLabelText('Seixo'));
+    fireEvent.click(within(form).getByLabelText('Violeta'));
+    fireEvent.change(within(form).getByLabelText(/Nunca faça/), { target: { value: 'Nunca prometa prazo.\n\n  Nunca envie boleto.  ' } });
+    expect(create.disabled).toBe(false);
+    fireEvent.click(create);
+    expect(await screen.findByText('Operador criado e ativo.')).toBeTruthy();
+    expect(server.calls.at(-2)!.body).toMatchObject({
+      name: 'Marina',
+      role: 'Atendimento N1',
+      avatar: { shape: 'pebble', color: '#7c3aed' },
+      capabilities: [{ tags: ['chamados'], kinds: ['read'] }],
+      restrictions: ['Nunca prometa prazo.', 'Nunca envie boleto.'],
+    });
+    // Na lista, o rosto é decorativo: o nome já está escrito ao lado.
+    expect(screen.getByText('· Atendimento N1')).toBeTruthy();
   });
 
   it('nova regra e limite de gasto são gravados sem apagar as automações', async () => {

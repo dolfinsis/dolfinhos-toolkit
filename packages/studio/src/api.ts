@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import type { AvatarSpec } from '@dolfinhos/avatar';
 
 // Tipos do que as rotas `/dolfinhos/*` devolvem. Ficam aqui (e não importados do
 // core) para o frontend não precisar instalar o core nem o AI SDK.
@@ -57,6 +58,37 @@ export interface Capability {
   tags: string[];
   entity?: string;
 }
+
+export type OperatorStatus = 'active' | 'paused' | 'proposed' | 'archived';
+
+export interface OperatorSelector {
+  names?: string[];
+  kinds?: Kind[];
+  tags?: string[];
+  entities?: string[];
+  exclude?: string[];
+}
+
+export interface Operator {
+  id: string;
+  name: string;
+  role: string;
+  description?: string;
+  persona?: string;
+  avatar: AvatarSpec;
+  capabilities: OperatorSelector[];
+  restrictions: string[];
+  status: OperatorStatus;
+  createdBy: { type: 'user' | 'operator' | 'system'; id: string };
+  reason?: string;
+  updatedBy?: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type OperatorDraft = Pick<Operator, 'name' | 'role' | 'avatar' | 'capabilities' | 'restrictions'> &
+  Partial<Pick<Operator, 'id' | 'version' | 'description' | 'persona' | 'status'>>;
 
 export interface EventInfo {
   name: string;
@@ -240,6 +272,9 @@ export function createStudioClient(options: StudioClientOptions = {}) {
     audit: (params: { before?: string; limit?: number; sessionId?: string } = {}) =>
       request<AuditRecord[]>('GET', `/audit${q({ before: params.before, limit: params.limit?.toString(), sessionId: params.sessionId })}`),
     usage: (params: { from?: string; to?: string } = {}) => request<UsageSummary>('GET', `/usage${q(params)}`),
+    operators: () => request<Operator[]>('GET', '/operators'),
+    /** Cria (sem `version`) ou edita (com a `version` lida). */
+    saveOperator: (operator: OperatorDraft) => request<Operator>('POST', '/operators', operator),
     knowledge: () => request<KnowledgeDoc[]>('GET', '/knowledge'),
     saveKnowledge: (doc: Partial<Pick<KnowledgeDoc, 'id'>> & Pick<KnowledgeDoc, 'title' | 'content' | 'audience'> & { tags?: string[] }) =>
       request<KnowledgeDoc>('POST', '/knowledge', doc),

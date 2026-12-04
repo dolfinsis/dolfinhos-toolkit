@@ -339,6 +339,31 @@
   accent-color: var(--dlf-accent);
 }
 
+/* Itens lado a lado que quebram linha (escolhas, prévias) */
+.dlf-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+/* Rosto + nome do operador */
+.dlf-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+/* Escolha com desenho (rosto, cor): centralizado na linha */
+.dlf-pick {
+  align-items: center;
+}
+
+.dlf-pick input {
+  margin-top: 0;
+}
+
 /* Listas */
 .dlf-list {
   list-style: none;

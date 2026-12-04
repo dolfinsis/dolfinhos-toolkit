@@ -4,7 +4,9 @@ import { defineConfig } from 'tsup';
 export default defineConfig({
   entry: ['src/index.tsx'],
   format: ['esm', 'cjs'],
-  dts: true,
+  // Os rostos vão no bundle: a aplicação instala só o Studio.
+  dts: { resolve: [/^@dolfinhos\/avatar/] },
+  noExternal: [/^@dolfinhos\/avatar/],
   external: ['react'],
   clean: true,
   sourcemap: true,

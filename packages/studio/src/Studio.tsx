@@ -6,13 +6,15 @@ import { BehaviorSettings } from './Behavior.js';
 import { ModelSettings } from './Keys.js';
 import { KnowledgeBase } from './Knowledge.js';
 import { MemoryBrowser } from './Memory.js';
+import { OperatorsTeam } from './Operators.js';
 import { Tabs } from './ui.js';
 import { UsageReport } from './Usage.js';
 
-export type StudioSection = 'approvals' | 'behavior' | 'automations' | 'knowledge' | 'memory' | 'usage' | 'keys' | 'audit';
+export type StudioSection = 'approvals' | 'operators' | 'behavior' | 'automations' | 'knowledge' | 'memory' | 'usage' | 'keys' | 'audit';
 
 const LABELS: Record<StudioSection, string> = {
   approvals: 'Aprovações',
+  operators: 'Operadores',
   behavior: 'Regras',
   automations: 'Automações',
   knowledge: 'Conhecimento',
@@ -53,6 +55,7 @@ export function DolfinhosStudio({ sections, section, defaultSection, onSectionCh
 
   const panels: Record<StudioSection, () => ReactNode> = {
     approvals: () => <ApprovalsInbox onCount={onCount} />,
+    operators: () => <OperatorsTeam />,
     behavior: () => <BehaviorSettings currency={currency ?? null} />,
     automations: () => <AutomationsEditor />,
     knowledge: () => <KnowledgeBase />,
