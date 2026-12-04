@@ -95,7 +95,13 @@ export function toSessionSnapshot(state: SnapshotSource, pod: Pod<any>): Session
 
   return {
     sessionId: state.id,
-    activeAgent: { id: state.activeAgentId, name: agentName(state.activeAgentId) ?? state.activeAgentId },
+    activeAgent: {
+      id: state.activeAgentId,
+      name: agentName(state.activeAgentId) ?? state.activeAgentId,
+      ...((operatorId) => (operatorId ? { operatorId } : {}))(
+        pod.agents.get(state.activeAgentId)?.operatorId ?? state.agents?.find((a) => a.id === state.activeAgentId)?.operatorId,
+      ),
+    },
     messages: out,
     pendingApproval: pending
       ? {

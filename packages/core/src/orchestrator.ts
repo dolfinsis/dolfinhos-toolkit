@@ -1,7 +1,17 @@
 import type { LanguageModel } from 'ai';
 import { z } from 'zod';
-import { createPod, type AgentConfig, type AgentModelSettings, type CapabilitySelector, type Pod, type PodConfig, type PromptArgs, type Resolvable } from './pod.js';
+import { createPod, selectCapabilities, type AgentConfig, type AgentModelSettings, type CapabilitySelector, type Pod, type PodConfig, type PromptArgs, type Resolvable } from './pod.js';
 import { defineTool, type CapabilityKind, type DolfinhosTool, type RiskLevel, type ServerContext } from './tool.js';
+import {
+  avatarFromSeed,
+  CHIEF_OPERATOR_ID,
+  ensureChief,
+  MAX_PROPOSED_OPERATORS,
+  operatorIdFrom,
+  operatorInstructions,
+  OperatorConflictError,
+  type OperatorStore,
+} from './operators.js';
 
 /**
  * Saída especial de uma tool do orquestrador: o `runPod` aplica o efeito
@@ -11,7 +21,7 @@ import { defineTool, type CapabilityKind, type DolfinhosTool, type RiskLevel, ty
 export const DIRECTIVE = '__dolfinhos_directive';
 
 export type Directive =
-  | { spawn: { name: string; objective: string; instructions?: string; capabilities: string[] } }
+  | { spawn: { name: string; objective: string; instructions?: string; capabilities: string[]; operatorId?: string } }
   | { complete: { summary: string; pending?: string } }
   | { plan: { summary?: string; steps: PlanStep[] } };
 
@@ -24,6 +34,8 @@ export interface DynamicAgentSpec {
   capabilities: string[];
   /** Quem criou (recebe o resultado no `concluir_tarefa`). */
   parentId: string;
+  /** Presente quando é um operador cadastrado (e não um especialista temporário). */
+  operatorId?: string;
 }
 
 export interface PlanStep {
@@ -221,6 +233,129 @@ function orchestratorTools(names: Set<string>, titles: Map<string, string>) {
   return { search, delegate, plan, complete };
 }
 
+// --- operadores ------------------------------------------------------------------
+
+export interface OrchestratorOperators<TCtx extends object> {
+  store: OperatorStore;
+  /** Empresa do contexto. Padrão: `ctx.tenantId ?? ctx.actor.tenantId`, como as sessões. */
+  tenantOf?: (ctx: TCtx) => string | null;
+}
+
+/** Ações por operador acionado. Acima disso o modelo se perde entre ferramentas. */
+const MAX_OPERATOR_ACTIONS = 40;
+
+function defaultTenantOf(ctx: object): string | null {
+  const c = ctx as ServerContext;
+  const tenantId = c.tenantId ?? c.actor?.tenantId;
+  return tenantId == null ? null : String(tenantId);
+}
+
+function operatorTools<TCtx extends object>(config: OrchestratorOperators<TCtx>) {
+  const tenantOf = config.tenantOf ?? defaultTenantOf;
+
+  const call = defineTool({
+    name: 'acionar_operador',
+    internal: true,
+    title: 'Acionar operador',
+    kind: 'read', // só organiza o trabalho; as ações do operador passam pela política uma a uma
+    description:
+      'Passa uma tarefa para um operador da equipe (ids na lista "Equipe"). Ele assume a conversa com as ações da função dele, faz o trabalho e devolve um resumo.',
+    parameters: z.object({
+      operador: z.string().trim().min(1).max(48).describe('Id do operador.'),
+      objetivo: z.string().trim().min(5).max(500).describe('O que ele deve fazer, com os dados que você já tem (IDs, nomes, valores).'),
+    }),
+    execute: async ({ operador, objetivo }, ctx: TCtx, meta) => {
+      const op = await config.store.get(tenantOf(ctx), operador);
+      if (!op || op.id === CHIEF_OPERATOR_ID || op.status !== 'active') throw new Error(`Operador "${operador}" não existe ou não está ativo. Use um id da lista "Equipe".`);
+      // Só o que a política deixa este contexto usar: o operador nunca ganha mais do que quem pediu.
+      const allowed = selectCapabilities((await meta.catalog?.()) ?? [], op.capabilities).map((c) => c.name);
+      if (!allowed.length) throw new Error(`${op.name} não tem ações permitidas para esta pessoa. Resolva você ou peça a quem administra para ajustar a função dele.`);
+      return directive({
+        spawn: {
+          name: op.name,
+          objective: objetivo,
+          capabilities: allowed.slice(0, MAX_OPERATOR_ACTIONS),
+          operatorId: op.id,
+          ...(operatorInstructions(op) ? { instructions: operatorInstructions(op) } : {}),
+        },
+      });
+    },
+  });
+
+  const propose = defineTool({
+    name: 'propor_operador',
+    internal: true,
+    title: 'Propor operador',
+    kind: 'read', // só cria uma proposta: nada roda até alguém que administra ativar no Studio
+    description:
+      'Propõe um novo operador para a equipe quando um tipo de trabalho se repete e nenhum operador cobre. Ele fica inativo até alguém que administra revisar e ativar.',
+    parameters: z
+      .object({
+        nome: z.string().trim().min(2).max(40),
+        funcao: z.string().trim().min(2).max(60).describe('Função curta, ex.: "Cobrança".'),
+        descricao: z.string().trim().min(5).max(300).describe('Quando acionar este operador.'),
+        persona: z.string().trim().max(1000).optional(),
+        etiquetas: z.array(z.string().trim().min(1).max(80)).max(10).optional().describe('Etiquetas das ações da área (veja em buscar_capacidades).'),
+        acoes: z.array(z.string().trim().min(1).max(80)).max(20).optional().describe('Nomes de ações específicas.'),
+        restricoes: z.array(z.string().trim().min(3).max(300)).max(10).optional(),
+        motivo: z.string().trim().min(5).max(500).describe('Por que a equipe precisa dele.'),
+      })
+      .refine((v) => v.etiquetas?.length || v.acoes?.length, 'Informe as etiquetas ou as ações da área do operador.'),
+    execute: async (input, ctx: TCtx) => {
+      const tenantId = tenantOf(ctx);
+      const all = await config.store.list(tenantId);
+      if (all.filter((o) => o.status === 'proposed').length >= MAX_PROPOSED_OPERATORS) {
+        throw new Error('Já há propostas demais esperando revisão. Avise quem administra em vez de propor outra.');
+      }
+      const taken = new Set(all.map((o) => o.id));
+      const base = operatorIdFrom(input.nome);
+      let id = base;
+      for (let n = 2; taken.has(id) || id === CHIEF_OPERATOR_ID; n++) id = `${base}-${n}`;
+      try {
+        await config.store.save({
+          id,
+          tenantId,
+          name: input.nome,
+          role: input.funcao,
+          description: input.descricao,
+          ...(input.persona ? { persona: input.persona } : {}),
+          avatar: avatarFromSeed(id),
+          capabilities: [
+            ...(input.etiquetas?.length ? [{ tags: input.etiquetas }] : []),
+            ...(input.acoes?.length ? [{ names: input.acoes }] : []),
+          ],
+          restrictions: input.restricoes ?? [],
+          status: 'proposed',
+          createdBy: { type: 'operator', id: CHIEF_OPERATOR_ID },
+          reason: input.motivo,
+        });
+      } catch (error) {
+        if (error instanceof OperatorConflictError) throw new Error('Outra proposta com esse nome acabou de ser criada. Tente outro nome.');
+        throw error;
+      }
+      return { proposto: true, id, aviso: 'Fica inativo até alguém que administra revisar e ativar no Studio. Avise a pessoa.' };
+    },
+  });
+
+  return { call, propose, tenantOf };
+}
+
+/** Identidade do chefe e lista da equipe, para o prompt do orquestrador. */
+async function teamPrompt<TCtx extends object>(config: OrchestratorOperators<TCtx>, tenantId: string | null) {
+  const chief = await ensureChief(config.store, tenantId);
+  const team = (await config.store.list(tenantId)).filter((o) => o.status === 'active' && o.id !== CHIEF_OPERATOR_ID);
+  return [
+    `Seu nome é ${chief.name} (${chief.role}).`,
+    operatorInstructions(chief),
+    team.length
+      ? 'Equipe (passe tarefas da área de cada um com acionar_operador; use delegar_tarefa só quando ninguém cobre):\n' +
+        team.map((o) => `- ${o.id}: ${o.name}, ${o.role}${o.description ? `. ${o.description}` : ''}`).join('\n')
+      : 'Ainda não há outros operadores. Se um tipo de trabalho se repetir, proponha um com propor_operador.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 // --- criação ---------------------------------------------------------------------
 
 export interface OrchestratorConfig<TCtx extends object = ServerContext> {
@@ -253,6 +388,12 @@ export interface OrchestratorConfig<TCtx extends object = ServerContext> {
   maxTurns?: number;
   maxHistoryMessages?: number;
   maxWorkers?: number;
+  /**
+   * Operadores da empresa: o orquestrador vira o operador-chefe (nome,
+   * persona e restrições vêm do cadastro), conhece a equipe e pode acionar
+   * cada um ou propor novos.
+   */
+  operators?: OrchestratorOperators<TCtx>;
 }
 
 const ORCHESTRATION_RULES =
@@ -273,16 +414,19 @@ const ORCHESTRATION_RULES =
 export function createOrchestrator<TCtx extends object = ServerContext>(config: OrchestratorConfig<TCtx>): Pod<TCtx> {
   const titles = new Map(config.capabilities.map((c) => [c.name, c.title ?? c.name]));
   const meta = orchestratorTools(new Set(config.capabilities.map((c) => c.name)), titles);
+  const team = config.operators ? operatorTools(config.operators) : undefined;
   const orchestrator: AgentConfig<TCtx> = {
     id: 'orquestrador',
     name: config.agentName ?? 'Assistente',
+    ...(team ? { operatorId: CHIEF_OPERATOR_ID } : {}),
     model: config.model,
     ...(config.settings ? { settings: config.settings } : {}),
     systemPrompt: async (args: PromptArgs<TCtx>) => {
       const own = typeof config.systemPrompt === 'function' ? await config.systemPrompt(args) : config.systemPrompt;
-      return [ORCHESTRATION_RULES, own].filter(Boolean).join('\n\n');
+      const identity = team ? await teamPrompt(config.operators!, team.tenantOf(args.ctx)) : undefined;
+      return [ORCHESTRATION_RULES, identity, own].filter(Boolean).join('\n\n');
     },
-    tools: [meta.search, meta.delegate, meta.plan] as DolfinhosTool<TCtx>[],
+    tools: [meta.search, meta.delegate, meta.plan, ...(team ? [team.call, team.propose] : [])] as DolfinhosTool<TCtx>[],
     capabilities: config.orchestratorCapabilities ?? { kinds: ['read'] },
     ...(config.agents?.length ? { handoffs: config.agents.map((a) => a.id) } : {}),
   };
@@ -318,10 +462,13 @@ export function buildWorker<TCtx extends object>(pod: Pod<TCtx>, spec: DynamicAg
   return {
     id: spec.id,
     name: spec.name,
+    ...(spec.operatorId ? { operatorId: spec.operatorId } : {}),
     model: orchestration.workerModel,
     ...(orchestration.workerSettings ? { settings: orchestration.workerSettings } : {}),
     systemPrompt: [
-      `Você é "${spec.name}", um especialista criado pelo orquestrador para esta tarefa: ${spec.objective}`,
+      spec.operatorId
+        ? `Você é "${spec.name}", operador da equipe, acionado pelo chefe para esta tarefa: ${spec.objective}`
+        : `Você é "${spec.name}", um especialista criado pelo orquestrador para esta tarefa: ${spec.objective}`,
       spec.instructions ? `Instruções: ${spec.instructions}` : '',
       orchestration.workerInstructions ?? '',
       'Use só as ferramentas que recebeu; busque IDs com as consultas antes de alterar e confira o resultado depois de criar algo. ' +

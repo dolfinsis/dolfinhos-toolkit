@@ -14,7 +14,25 @@ export type { ModelMessage } from 'ai';
 export { auditLimit, createInMemoryAuditStore, createInMemorySettingsStore, patchSettings } from './governance.js';
 export type { AuditQuery, AuditRecord, AuditStore, SettingsStore, TenantAutomation, TenantModelConfig, TenantSettings } from './governance.js';
 export { buildWorker, createOrchestrator, DIRECTIVE, searchCatalog } from './orchestrator.js';
-export type { ApprovedPlan, CatalogEntry, DynamicAgentSpec, OrchestrationConfig, OrchestratorConfig, PlanStep } from './orchestrator.js';
+export type { ApprovedPlan, CatalogEntry, DynamicAgentSpec, OrchestrationConfig, OrchestratorConfig, OrchestratorOperators, PlanStep } from './orchestrator.js';
+export {
+  AVATAR_COLORS,
+  AVATAR_SHAPES,
+  avatarContrast,
+  avatarFromSeed,
+  avatarSchema,
+  CHIEF_OPERATOR_ID,
+  createInMemoryOperatorStore,
+  defaultChief,
+  ensureChief,
+  MAX_PROPOSED_OPERATORS,
+  OperatorConflictError,
+  operatorIdFrom,
+  operatorInputSchema,
+  operatorInstructions,
+  selectorSchema,
+} from './operators.js';
+export type { AvatarSpec, Operator, OperatorInput, OperatorStatus, OperatorStore } from './operators.js';
 export { costOf, createInMemoryUsageStore, priceOf, summarizeUsage } from './usage.js';
 export type { ModelPrice, Pricing, UsageQuery, UsageRecord, UsageStore, UsageSummary, UsageTotals } from './usage.js';
 export { chunkText, createInMemoryFactStore, createInMemoryKnowledgeStore, MAX_FACTS_PER_SUBJECT, normalizeText, searchTerms } from './knowledge.js';

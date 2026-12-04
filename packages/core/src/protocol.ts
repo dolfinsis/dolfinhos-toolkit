@@ -44,6 +44,8 @@ export type DolfinhosEvent =
       type: 'agent.active';
       agentId: string;
       agentName: string;
+      /** Operador cadastrado que este agente representa (rosto e nome no painel). */
+      operatorId?: string;
       /** Presente quando a troca veio de um handoff. */
       fromAgentId?: string;
       reason?: string;
@@ -167,7 +169,7 @@ export interface PendingApprovalView {
 export interface ChatState {
   sessionId: string | null;
   messages: TranscriptMessage[];
-  activeAgent: { id: string; name: string } | null;
+  activeAgent: { id: string; name: string; operatorId?: string } | null;
   pendingApproval: PendingApprovalView | null;
   status: 'idle' | 'streaming' | 'awaiting_approval' | 'error';
   error: { code: RunErrorCode; message: string } | null;
@@ -177,7 +179,7 @@ export interface ChatState {
 /** Resposta do GET de histórico de uma sessão. */
 export interface SessionSnapshot {
   sessionId: string;
-  activeAgent: { id: string; name: string };
+  activeAgent: { id: string; name: string; operatorId?: string };
   messages: TranscriptMessage[];
   pendingApproval: PendingApprovalView | null;
 }
@@ -223,7 +225,7 @@ export function reduceChatEvent(state: ChatState, event: DolfinhosEvent): ChatSt
     case 'run.started':
       return { ...state, sessionId: event.sessionId, status: 'streaming', error: null };
     case 'agent.active':
-      return { ...state, activeAgent: { id: event.agentId, name: event.agentName } };
+      return { ...state, activeAgent: { id: event.agentId, name: event.agentName, ...(event.operatorId ? { operatorId: event.operatorId } : {}) } };
     case 'text.delta':
       return withAssistant(state, event.agentId, (m) => ({ ...m, text: m.text + event.chunk }), true);
     case 'tool.calling':

@@ -153,7 +153,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
   });
   const runError = (code: RunErrorCode, message: string): CoreEvent => ({ type: 'run.error', code, message });
 
-  yield { type: 'agent.active', agentId: agent.id, agentName: agent.name };
+  yield { type: 'agent.active', agentId: agent.id, agentName: agent.name, ...(agent.operatorId ? { operatorId: agent.operatorId } : {}) };
 
   if (input.approval) {
     const pending = input.pending;
@@ -270,6 +270,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
           type: 'agent.active',
           agentId: agent.id,
           agentName: agent.name,
+          ...(agent.operatorId ? { operatorId: agent.operatorId } : {}),
           fromAgentId: handoff.fromAgentId,
           ...(handoff.reason ? { reason: handoff.reason } : {}),
         };
