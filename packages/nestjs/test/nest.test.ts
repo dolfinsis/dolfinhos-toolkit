@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { createModelRouter, createInMemoryOperatorStore, createInMemoryAdapter, createInMemoryAuditStore, createInMemoryCredentialStore, createInMemoryFactStore,
+import { createModelRouter, createInMemoryCatalogStore, createInMemoryOperatorStore, createInMemoryAdapter, createInMemoryAuditStore, createInMemoryCredentialStore, createInMemoryFactStore,
   createInMemoryMemoryItemStore,
   createInMemoryTaskStore,
   createInMemoryJobQueue, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
@@ -108,6 +108,7 @@ const options: DolfinhosModuleOptions<Ctx> = {
   queue: createInMemoryJobQueue(),
   worker: { pollMs: 20 },
   operators: createInMemoryOperatorStore(),
+  catalog: createInMemoryCatalogStore(),
   credentials: { store: credentialStore, providers: { deepseek: { label: 'DeepSeek', validate: async (v) => (v.endsWith('ok') ? true : 'Chave recusada pelo provedor.') } } },
   models: createModelRouter({
     providers: { deepseek: { label: 'DeepSeek', model: () => scriptedModel([]), listModels: async () => [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }] } },
@@ -269,6 +270,9 @@ describe('administração', () => {
     expect((await post('/dolfinhos/evals/run', { version: 9 })).status).toBe(400);
     expect((await post('/dolfinhos/evals/record', {})).status).toBe(400);
     expect((await post('/dolfinhos/evals/record', { sessionId: 'nao-existe' })).status).toBe(404);
+    expect((await fetch(base + '/dolfinhos/capabilities/changes', { headers: { authorization: 'Bearer bia:AGENT' } })).status).toBe(403);
+    // Primeira subida: só a foto, nenhuma mudança ainda.
+    expect(await (await fetch(base + '/dolfinhos/capabilities/changes', { headers: { authorization: 'Bearer ana:ADMIN' } })).json()).toEqual({ history: [], operators: [] });
     const evalCase = { version: 1, name: 'oi', recordedAt: '2026-12-01T00:00:00.000Z', messages: ['oi'], steps: [{ text: 'Olá!', toolCalls: [] }], results: {}, expected: [] };
     expect((await post('/dolfinhos/evals/run', evalCase)).json).toMatchObject({ name: 'oi', passed: true, differences: [] });
   });

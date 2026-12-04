@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { ModelConfigError, OperatorConflictError, TaskConflictError, type TaskStore, type EventBus, type TelemetryTracer, type ReportStore, type ScheduledReport, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
+import { ModelConfigError, OperatorConflictError, TaskConflictError, type TaskStore, type EventBus, type TelemetryTracer, type ReportStore, type CatalogDiff, type CatalogStore, type ScheduledReport, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
 import {
   createDolfinhos,
   CredentialValidationError,
@@ -129,6 +129,12 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
    * processo. Com várias instâncias, `createPostgresEventBus({ client: pool })`.
    */
   bus?: EventBus;
+  /**
+   * Foto das capacidades (`createPostgresCatalogStore`): ao subir, o que
+   * entrou, saiu ou mudou de risco vai para o log e para a aba Operadores do
+   * Studio (rota `GET /dolfinhos/capabilities/changes`).
+   */
+  catalog?: CatalogStore;
   /** Relatórios da agenda (rota `GET /dolfinhos/reports`). */
   reports?: ReportStore;
   /** Chamado a cada relatório guardado (ex.: pegar o serviço de e-mail com `moduleRef` e mandar). */
@@ -290,6 +296,7 @@ export class DolfinhosService implements OnApplicationBootstrap, OnApplicationSh
       ...(options.bus ? { bus: options.bus } : {}),
       ...(options.tracer ? { tracer: options.tracer } : {}),
       ...(options.reports ? { reports: options.reports } : {}),
+      ...(options.catalog ? { catalog: options.catalog } : {}),
       ...(options.onReport ? { onReport: (report: ScheduledReport) => options.onReport!(report, { moduleRef }) } : {}),
       ...(options.episodes ? { episodes: options.episodes } : {}),
       ...(options.operators ? { operators: options.operators } : {}),
@@ -303,9 +310,17 @@ export class DolfinhosService implements OnApplicationBootstrap, OnApplicationSh
       ...(options.onError ? { onError: options.onError } : {}),
     });
     if (options.migrate !== false) {
-      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.memoryItems, options.queue, options.board, options.reports, options.operators, options.credentials?.store]) {
+      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.memoryItems, options.queue, options.board, options.reports, options.catalog, options.operators, options.credentials?.store]) {
         const migrate = (store as { migrate?: () => Promise<void> } | undefined)?.migrate;
         if (migrate) await migrate.call(store).catch((e: unknown) => options.onError?.(e));
+      }
+    }
+    if (options.catalog) {
+      try {
+        const diff = await this.dolfinhos!.catalog.sync();
+        if (diff) warn(catalogSummary(diff));
+      } catch (error) {
+        options.onError?.(error);
       }
     }
     if ((options.queue || options.board) && options.worker !== false) {
@@ -436,6 +451,16 @@ const fileSchema = z.record(z.string(), overrideSchema);
  * exporia à IA ações que o time escondeu. Só a ausência do arquivo padrão
  * (antes do primeiro `generate`) é tolerada, com aviso.
  */
+/** Uma linha para o log: o que entrou, saiu e mudou desde a última subida. */
+export function catalogSummary(diff: CatalogDiff) {
+  const parts = [
+    diff.added.length ? `entraram ${diff.added.join(', ')}` : '',
+    diff.removed.length ? `saíram ${diff.removed.join(', ')}` : '',
+    diff.changed.length ? `mudaram ${diff.changed.map((c) => `${c.name} (${c.fields.map((f) => ({ kind: 'tipo', risk: 'risco', parameters: 'parâmetros' })[f]).join(', ')})`).join(', ')}` : '',
+  ].filter(Boolean);
+  return `Capacidades desde a última subida: ${parts.join('; ')}. Revise as regras e os operadores no Studio.`;
+}
+
 export async function loadCapabilitiesFile(file: string | false | undefined, warn: (m: string) => void): Promise<Record<string, CapabilityOverride>> {
   if (file === false) return {};
   const path = resolve(file ?? 'dolfinhos.capabilities.json');
@@ -501,6 +526,15 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
     }
 
     /** Catálogo descoberto + tools customizadas, com tipo e risco. */
+    /** O que mudou nas capacidades entre as subidas e os operadores da empresa que perderam ações. */
+    @Get('capabilities/changes')
+    async capabilityChanges(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(res, 200, await this.service.client.catalog.changes(this.service.client.tenantOf(ctx)));
+    }
+
     @Get('capabilities')
     async capabilities(@Req() req: any, @Res() res: unknown) {
       const ctx = await this.service.contextFromRequest(req);
