@@ -197,6 +197,7 @@ DolfinhosModule.forRoot({
 - **As ações do operador vêm por área.** Etiquetas e entidades das capacidades (`{ tags: ['chamados'], kinds: ['read', 'update'] }`), não nomes: uma rota nova com a mesma etiqueta entra sozinha.
 - **Nunca mais do que quem pediu.** Ao ser acionado, o operador recebe só as ações da área dele que a política deixa aquele contexto usar, e cada ação ainda passa pela política e pelas aprovações. Um operador nunca cria outro ativo.
 - **O chefe não sai de cena:** fica sempre ativo, e o id `chefe` é reservado.
+- **Limites por operador** (Studio, no cadastro): ações por vez (alterações, não consultas, cada vez que é acionado), chamadas à IA por minuto e custo nas últimas 24 horas. Os dois últimos são conferidos ao acionar e precisam do uso: `operators: { store: operators, usage }`, o mesmo `usage` do módulo. O uso entra no registro ao fim de cada execução, então é um freio, não um teto exato. O limite mensal da empresa continua valendo por cima.
 - **Rotas:** `GET /dolfinhos/operators` (quem administra vê todos; os outros, só os ativos, para mostrar nome e rosto) e `POST /dolfinhos/operators` (cria sem `version`, edita com a `version` lida; `409` se outra pessoa gravou antes).
 - **No painel:** o evento `agent.active` traz `operatorId`. Use `<OperatorHead>` de `@dolfinhos/avatar/react` com `expressionFor(evento.type)` para o rosto reagir: pensando, falando, usando ferramenta, esperando aprovação, feliz ao terminar, erro.
 
@@ -496,6 +497,16 @@ O visual vem de variáveis CSS (`--dlf-font`, `--dlf-primary`, `--dlf-radius`…
 | `run.completed` | `{ status: completed \| awaiting_approval, usage, durationMs }` |
 | `run.error` | `{ code, message }` |
 
+### Avisos ao vivo entre instâncias
+
+`GET /dolfinhos/stream` é um SSE com avisos curtos da empresa, de qualquer instância: `approvals.changed` e `board.changed` (com o id da tarefa). Os avisos não trazem conteúdo; a tela busca o resto pelas rotas de sempre, com as permissões de sempre. O Studio usa isso para atualizar a caixa de aprovações e o quadro sozinho, e recarrega tudo ao reconectar. Com uma instância só, o padrão em memória basta. Com várias, use o `LISTEN/NOTIFY` do Postgres, sem Redis:
+
+```ts
+DolfinhosModule.forRoot({ bus: createPostgresEventBus({ client: pool }) });
+```
+
+Cada processo com alguém ouvindo segura uma conexão do pool e reconecta sozinho se ela cair. Fora do Nest: `dolfinhos.watch(tenantId)` devolve o fluxo para `sendNodeResponse` ou `toResponse`.
+
 ## Segurança
 
 - **Nada vem do frontend como autorização.** Tenant, usuário e papéis vêm do contexto montado no servidor; o contexto da tela é só informativo.
@@ -562,7 +573,7 @@ O primeiro compila, testa e simula a publicação; o segundo publica de verdade.
 - **Fase E (feita):** operadores cadastrados por empresa, com rosto, função e restrições; o chefe aciona e propõe operadores; aba Operadores no Studio.
 - **Fase F (feita):** `@dolfinhos/connectors` com internet protegida contra SSRF, importador OpenAPI, cliente MCP, WhatsApp (API oficial e Evolution API), e-mail (envio por SMTP, leitura e resposta por IMAP) e OAuth2 por empresa com renovação automática (Google, Microsoft e outros).
 - **Fase G (feita):** memória de processos: procedimentos, restrições (com bloqueio garantido), preferências e episódios automáticos, por empresa, operador, pessoa ou cliente, com revisão no Studio e `pgvector` opcional.
-- **Fase H (em andamento):** feitos a agenda por empresa e operador, a fila durável no Postgres com repetição e idempotência, o worker, e o quadro de tarefas e missões entre operadores e pessoas. Faltam eventos entre instâncias e limites por operador.
+- **Fase H (feita):** agenda por empresa e operador, fila durável no Postgres com repetição e idempotência, worker, quadro de tarefas e missões entre operadores e pessoas, avisos ao vivo entre instâncias (`LISTEN/NOTIFY`) e limites por operador.
 - **Próximas:** análise e o modo servidor separado para backends Java. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
 
 ## Licença

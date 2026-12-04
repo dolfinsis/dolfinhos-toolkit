@@ -1,6 +1,7 @@
 export const NEST_CONFIG_TEMPLATE = `import { boardTools, createOrchestrator, knowledgeTool, memoryPrompt, processMemoryPrompt, processMemoryTools, rememberTool, type FactSubjects, type MemoryScopes } from '@dolfinhos/core';
 import {
   createPostgresAdapter,
+  createPostgresEventBus,
   createPostgresAuditStore,
   createPostgresFactStore,
   createPostgresJobQueue,
@@ -81,6 +82,8 @@ export const dolfinhosConfig: DolfinhosModuleOptions = {
   episodes: true,
   // Fila no próprio Postgres: bots, automações e a agenda das empresas rodam fora do pedido HTTP.
   queue: createPostgresJobQueue({ client: pool }),
+  // Avisos para as telas abertas (aprovações, quadro), entre todas as instâncias.
+  bus: createPostgresEventBus({ client: pool }),
   board,
   usage: createPostgresUsageStore({ client: pool }),
   // Preço por milhão de tokens, para a tela de custos e o limite mensal de cada empresa. Confira no seu provedor.
