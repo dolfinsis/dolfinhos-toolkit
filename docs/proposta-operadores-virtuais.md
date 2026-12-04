@@ -149,6 +149,8 @@ Prioridade de conectores, do que mais destrava para o que menos:
 - **`docker compose` pronto** (app de exemplo + Postgres com pgvector) e migrações num comando só.
 - **Assistente de conectores no Studio:** escolher, colar a credencial, testar, ligar.
 
+> **Situação (04/12/2026):** em andamento. Feito: servidor separado (`@dolfinhos/standalone`, imagem Docker e `docker compose` com Postgres), configurado por variáveis de ambiente. As ações vêm do OpenAPI 3 da aplicação e chamam a API com o Authorization e o cookie da própria pessoa; agenda, bots e operadores usam um token de serviço com o cabeçalho da empresa. A pessoa é identificada por JWT (segredo HS* ou JWKS com RS/PS/ES/EdDSA, sem dependência nova, com `exp` obrigatório e troca de algoritmo recusada) ou por um endpoint `/me` da aplicação. Tabelas criadas ao subir; sem Postgres, para com mensagem clara. Falta: Studio servido pelo próprio servidor (hoje o front-end da aplicação embute os componentes React), diferença de capacidades ao subir e `generate --check`, descoberta para Express, Fastify e Next.js, e o assistente de conectores. O teste com Postgres de verdade e a construção da imagem não rodaram aqui (sem Docker nem Postgres na máquina).
+
 ## Segurança que acompanha cada fase
 
 - Um operador **nunca** cria outro operador, regra ou conector ativo sem aprovação humana. A permissão herdada é sempre igual ou menor que a de quem cria.

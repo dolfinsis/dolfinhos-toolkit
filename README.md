@@ -16,6 +16,7 @@ A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a
 | `@dolfinhos/providers` | DeepSeek, Claude e ChatGPT prontos: modelo com a chave da empresa, teste de chave e lista de modelos |
 | `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento, memória, memória de processos (`pgvector` opcional) e fila de trabalhos em Postgres |
 | `@dolfinhos/cli` | `dolfinhos init`, `dolfinhos generate` e `dolfinhos eval` |
+| `@dolfinhos/standalone` | O Dolfinhos como servidor separado (imagem Docker), para Java, .NET, Go ou Python: as ações vêm do OpenAPI da aplicação |
 
 Publicado no npm em `@dolfinhos/*`.
 
@@ -41,6 +42,18 @@ npx dolfinhos generate --url http://localhost:3000/dolfinhos --token <token de u
 ```
 
 O resultado vai para `dolfinhos.capabilities.json`, para o time revisar e versionar. Rodar de novo só descreve o que é novo; o que foi ajustado à mão fica.
+
+## Começo rápido (Java, .NET, Go, Python)
+
+Para backends que não são Node, o Dolfinhos roda como servidor separado (`@dolfinhos/standalone`, imagem Docker), ao lado da aplicação e de um Postgres. As ações vêm do OpenAPI da aplicação (no Spring, o springdoc publica em `/v3/api-docs`) e cada uma chama a API com o token da própria pessoa, então as permissões continuam na aplicação. Quem está pedindo é lido do JWT (segredo ou JWKS do Keycloak, Auth0, Cognito) ou de um endpoint `/me` da aplicação.
+
+```bash
+cp packages/standalone/docker-compose.example.yml packages/standalone/docker-compose.yml
+cp packages/standalone/.env.example packages/standalone/.env   # APP_OPENAPI_URL, AUTH_*, modelo
+cd packages/standalone && docker compose up -d
+```
+
+Variáveis, Spring Security e front-end em [packages/standalone/README.md](packages/standalone/README.md).
 
 ## Os conceitos
 
@@ -634,7 +647,8 @@ O primeiro compila, testa e simula a publicação; o segundo publica de verdade.
 - **Fase F (feita):** `@dolfinhos/connectors` com internet protegida contra SSRF, importador OpenAPI, cliente MCP, WhatsApp (API oficial e Evolution API), e-mail (envio por SMTP, leitura e resposta por IMAP) e OAuth2 por empresa com renovação automática (Google, Microsoft e outros).
 - **Fase G (feita):** memória de processos: procedimentos, restrições (com bloqueio garantido), preferências e episódios automáticos, por empresa, operador, pessoa ou cliente, com revisão no Studio e `pgvector` opcional.
 - **Fase H (feita):** agenda por empresa e operador, fila durável no Postgres com repetição e idempotência, worker, quadro de tarefas e missões entre operadores e pessoas, avisos ao vivo entre instâncias (`LISTEN/NOTIFY`) e limites por operador.
-- **Próximas:** análise e o modo servidor separado para backends Java. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
+- **Fase I (feita):** consultas de análise com tabelas e gráficos na conversa, painel de cada operador, OpenTelemetry, relatórios agendados e avaliações (`dolfinhos eval`).
+- **Fase J (em andamento):** servidor separado com OpenAPI para Java e outras linguagens (imagem Docker e `docker compose`). Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
 
 ## Licença
 
