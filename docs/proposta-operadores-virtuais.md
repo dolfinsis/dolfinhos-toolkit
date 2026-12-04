@@ -132,7 +132,7 @@ Prioridade de conectores, do que mais destrava para o que menos:
 
 ### Fase I: análise e observabilidade
 
-> **Situação (04/12/2026):** em andamento. Feito: consultas de análise declaradas pela aplicação (`defineQuery`, `analysisTools`), filtradas pela empresa no servidor, e artefatos (tabela e gráfico de barras, linhas ou pizza) no `tool.result`, guardados no histórico e desenhados pelo `ArtifactView` do pacote React. Falta: relatórios agendados, painel de cada operador, OpenTelemetry e `dolfinhos eval`.
+> **Situação (04/12/2026):** em andamento. Feito: consultas de análise declaradas pela aplicação (`defineQuery`, `analysisTools`), filtradas pela empresa no servidor, e artefatos (tabela e gráfico de barras, linhas ou pizza) no `tool.result`, guardados no histórico e desenhados pelo `ArtifactView` do pacote React. Painel de cada operador na aba Operadores (ações, aprovação, barradas, erros, tarefas concluídas, tempo médio e custo; rota `/dolfinhos/operators/stats`), com o operador gravado na auditoria e no uso. OpenTelemetry por `tracer` (spans `invoke_agent` e `execute_tool`, sem entradas nem saídas, sem dependência do pacote). Falta: relatórios agendados e `dolfinhos eval`.
 
 - **Camada de dados para análise:** a aplicação declara consultas ou visões permitidas, filtradas por empresa no servidor. O operador consulta por elas, nunca escreve SQL livre no banco.
 - **Saída rica:** evento SSE novo `artifact` (tabela, gráfico, relatório), renderizado pelo painel.

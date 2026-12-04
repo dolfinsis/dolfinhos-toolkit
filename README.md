@@ -397,6 +397,21 @@ pricing: { currency: 'USD', models: { 'deepseek-flash': { input: 0.14, cachedInp
 
 Dê um `fallback` na tabela (o preço do modelo mais caro que você usa): um modelo fora dela passa a contar no custo e no limite, e o primeiro uso de um modelo sem preço nenhum vai para `onError`. O limite é conferido antes de cada execução, então execuções que começam juntas passam todas: é um teto aproximado.
 
+### Desempenho de cada operador
+
+Na aba Operadores do Studio, o quadro Desempenho mostra, para os últimos 7 ou 30 dias, o que cada operador fez: ações, aprovação (aprovadas sobre as que pediram alguém), barradas por regra ou limite, erros, tarefas concluídas no quadro, tempo médio para concluir e custo. Os números vêm da auditoria (que agora grava o operador de cada ação), do uso por operador e do quadro. Rota: `GET /dolfinhos/operators/stats?from&to` (quem administra); no servidor, `dolfinhos.operators.stats({ tenantId, from, to })`. Consultas só contam com `auditReads`.
+
+### OpenTelemetry
+
+Passe o tracer da aplicação e cada execução vira um span `invoke_agent <pod>` (empresa, sessão, origem, canal, situação e tokens), com um span `execute_tool <ferramenta>` por chamada (operador, decisão da política e situação). O span da ferramenta fica ativo enquanto ela roda: o que a aplicação já mede (banco, HTTP) aparece dentro dele. Entradas e saídas não vão para o trace.
+
+```ts
+import { trace } from '@opentelemetry/api';
+DolfinhosModule.forRoot({ tracer: trace.getTracer('dolfinhos'), ... });
+```
+
+O toolkit não depende do `@opentelemetry/api`: sem tracer, nada é medido.
+
 ### Chave de API por empresa
 
 Cada empresa pode cadastrar a própria chave do provedor de IA e pagar o próprio uso. A chave é testada antes de salvar, fica criptografada (AES-256-GCM, presa à empresa e ao provedor) e nunca volta para o navegador: as telas veem só o final dela.
