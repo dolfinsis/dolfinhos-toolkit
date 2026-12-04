@@ -344,6 +344,22 @@ Cada empresa monta a própria agenda no Studio (aba Automações): "dias úteis 
 
 Trabalhos da própria aplicação usam a mesma fila: `jobs: { sincronizar_erp: async (job) => ... }` e `queue.enqueue({ type: 'sincronizar_erp', ... })`.
 
+### Quadro de tarefas e missões
+
+Um quadro compartilhado entre operadores e pessoas. Uma missão é uma tarefa com prazo e subtarefas. Tarefa aberta com um operador como responsável é trabalho pendente: o worker a pega e roda como ator de serviço `board:<id>`, sempre na mesma conversa, com o ponto de retomada e os últimos relatos. O operador conclui, devolve para uma pessoa (`esperando_pessoa`) ou marca para olhar de novo em algumas horas. Se a rodada terminar sem atualizar a tarefa, parar numa aprovação ou falhar, ela volta para uma pessoa com o motivo; depois de 20 rodadas sem fechar, também.
+
+```ts
+const board = createPostgresTaskStore({ client: pool });
+DolfinhosModule.forRoot({
+  board,
+  pod: ({ capabilities }) => createOrchestrator({ capabilities: [...capabilities, ...boardTools({ store: board })], ... }),
+});
+```
+
+As ferramentas são `quadro_ver`, `quadro_criar` e `quadro_atualizar` (só organizam o trabalho; cada ação feita depois passa pela política uma a uma). Passar uma tarefa para um operador faz ele trabalhar sozinho, então pela conversa só atores de serviço podem (`canAssignOperators` muda isso); pessoas passam no Studio. Não dê estas ferramentas a um bot de cliente.
+
+No Studio (aba Tarefas), o que espera uma pessoa aparece primeiro. Quem administra faz tudo; os outros criam tarefas para pessoas e mexem nas que são deles. Mudar responsável ou situação usa a versão lida, para não sobrescrever o que o operador acabou de fazer. Rotas: `GET /dolfinhos/board` (`status=all`, `mine=1`, `parent=<id>`) e `POST /dolfinhos/board`.
+
 ### Uso e custos
 
 Cada execução registra tokens por modelo (inclusive os lidos do cache). Com uma tabela de preços, vira custo, e cada empresa pode ter um limite mensal: ao chegar nele, as execuções param antes de chamar o modelo, sem consumir aprovações pendentes.
@@ -546,7 +562,7 @@ O primeiro compila, testa e simula a publicação; o segundo publica de verdade.
 - **Fase E (feita):** operadores cadastrados por empresa, com rosto, função e restrições; o chefe aciona e propõe operadores; aba Operadores no Studio.
 - **Fase F (feita):** `@dolfinhos/connectors` com internet protegida contra SSRF, importador OpenAPI, cliente MCP, WhatsApp (API oficial e Evolution API), e-mail (envio por SMTP, leitura e resposta por IMAP) e OAuth2 por empresa com renovação automática (Google, Microsoft e outros).
 - **Fase G (feita):** memória de processos: procedimentos, restrições (com bloqueio garantido), preferências e episódios automáticos, por empresa, operador, pessoa ou cliente, com revisão no Studio e `pgvector` opcional.
-- **Fase H (em andamento):** feitos a agenda por empresa e operador, a fila durável no Postgres com repetição e idempotência, e o worker. Faltam missões, quadro de tarefas compartilhado, eventos entre instâncias e limites por operador.
+- **Fase H (em andamento):** feitos a agenda por empresa e operador, a fila durável no Postgres com repetição e idempotência, o worker, e o quadro de tarefas e missões entre operadores e pessoas. Faltam eventos entre instâncias e limites por operador.
 - **Próximas:** análise e o modo servidor separado para backends Java. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
 
 ## Licença

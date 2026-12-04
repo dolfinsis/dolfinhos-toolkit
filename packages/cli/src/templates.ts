@@ -1,4 +1,4 @@
-export const NEST_CONFIG_TEMPLATE = `import { createOrchestrator, knowledgeTool, memoryPrompt, processMemoryPrompt, processMemoryTools, rememberTool, type FactSubjects, type MemoryScopes } from '@dolfinhos/core';
+export const NEST_CONFIG_TEMPLATE = `import { boardTools, createOrchestrator, knowledgeTool, memoryPrompt, processMemoryPrompt, processMemoryTools, rememberTool, type FactSubjects, type MemoryScopes } from '@dolfinhos/core';
 import {
   createPostgresAdapter,
   createPostgresAuditStore,
@@ -7,6 +7,7 @@ import {
   createPostgresKnowledgeStore,
   createPostgresMemoryItemStore,
   createPostgresSettingsStore,
+  createPostgresTaskStore,
   createPostgresUsageStore,
 } from '@dolfinhos/db-postgres';
 import type { DolfinhosModuleOptions } from '@dolfinhos/nestjs';
@@ -18,6 +19,8 @@ const knowledge = createPostgresKnowledgeStore({ client: pool });
 const facts = createPostgresFactStore({ client: pool });
 // Procedimentos, restrições, preferências e histórico que a equipe aprova no Studio.
 const memoryItems = createPostgresMemoryItemStore({ client: pool });
+// Quadro de tarefas e missões: o que tem um operador como responsável roda sozinho no worker.
+const board = createPostgresTaskStore({ client: pool });
 
 // Sobre quem o assistente guarda memória: aqui, a própria pessoa (preferências de trabalho).
 const subjects: FactSubjects<any> = ({ ctx }) => (ctx.userId ? { eu: { type: 'user', id: String(ctx.userId) } } : {});
@@ -51,6 +54,7 @@ export const dolfinhosConfig: DolfinhosModuleOptions = {
         knowledgeTool({ store: knowledge, audience: 'internal' }),
         rememberTool({ store: facts, subjects }),
         ...processMemoryTools({ store: memoryItems, scopes }),
+        ...boardTools({ store: board }),
       ],
       orchestratorCapabilities: [{ kinds: ['read'] }, { names: ['lembrar'] }],
       model: openai('gpt-4.1-mini'),
@@ -77,6 +81,7 @@ export const dolfinhosConfig: DolfinhosModuleOptions = {
   episodes: true,
   // Fila no próprio Postgres: bots, automações e a agenda das empresas rodam fora do pedido HTTP.
   queue: createPostgresJobQueue({ client: pool }),
+  board,
   usage: createPostgresUsageStore({ client: pool }),
   // Preço por milhão de tokens, para a tela de custos e o limite mensal de cada empresa. Confira no seu provedor.
   pricing: { currency: 'USD', models: { 'gpt-4.1-mini': { input: 0.4, output: 1.6 } } },

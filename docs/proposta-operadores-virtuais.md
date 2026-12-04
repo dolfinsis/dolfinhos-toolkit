@@ -128,7 +128,7 @@ Prioridade de conectores, do que mais destrava para o que menos:
 - **Várias instâncias:** eventos SSE distribuídos por `LISTEN/NOTIFY` do Postgres (Redis opcional).
 - **Limites por operador:** chamadas por minuto, custo diário, máximo de ações por execução.
 
-> **Situação (04/12/2026):** parte implementada. Agenda por empresa e operador (cron de 5 campos com fuso, editada no Studio), fila durável (`JobQueue`, em memória e no Postgres com `for update skip locked`, repetição e chave de idempotência) e worker (`startWorker`, ligado sozinho no NestJS). `emit` e `enqueueChat` enfileiram quando há fila. Faltam missões, quadro de tarefas, eventos SSE entre instâncias e limites por operador.
+> **Situação (04/12/2026):** parte implementada. Agenda por empresa e operador (cron de 5 campos com fuso, editada no Studio), fila durável (`JobQueue`, em memória e no Postgres com `for update skip locked`, repetição e chave de idempotência) e worker (`startWorker`, ligado sozinho no NestJS). `emit` e `enqueueChat` enfileiram quando há fila. Quadro de tarefas e missões (`TaskStore`, em memória e no Postgres): o worker roda as tarefas abertas de operadores como serviço, com ponto de retomada e relatos; o que precisa de alguém volta como "esperando uma pessoa"; aba Tarefas no Studio. Faltam eventos SSE entre instâncias e limites por operador.
 
 ### Fase I: análise e observabilidade
 
