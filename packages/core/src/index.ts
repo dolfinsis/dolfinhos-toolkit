@@ -66,3 +66,7 @@ export { analysisTools, ARTIFACT, defineQuery, withArtifact } from './analysis.j
 export type { AnalysisQuery } from './analysis.js';
 export { withSpan } from './telemetry.js';
 export type { TelemetryAttributes, TelemetrySpan, TelemetryTracer } from './telemetry.js';
+export { createInMemoryReportStore, MAX_REPORT_ARTIFACTS, reportFromEvents, reportLimit, REPORTS_PER_SCHEDULE } from './report.js';
+export type { ReportStore, ScheduledReport } from './report.js';
+export { caseFromMessages, recordEval, replayEval, runEval } from './eval.js';
+export type { EvalCase, EvalDifference, EvalExpectation, EvalOutcome, EvalRecordedResult, EvalReport, EvalRunOptions, EvalStep, EvalToolCall } from './eval.js';

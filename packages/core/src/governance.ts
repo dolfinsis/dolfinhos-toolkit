@@ -28,6 +28,8 @@ export interface TenantSchedule {
   operator?: string;
   enabled?: boolean;
   description?: string;
+  /** Guarda o resultado como relatório (texto, tabelas e gráficos) para a equipe ler. */
+  report?: boolean;
 }
 
 /** Provedor e modelo de cada papel que a empresa escolheu (com a chave dela). */
