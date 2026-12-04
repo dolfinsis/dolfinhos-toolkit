@@ -1,5 +1,6 @@
 import 'reflect-metadata';
-import { createModelRouter, createInMemoryOperatorStore, createInMemoryAdapter, createInMemoryAuditStore, createInMemoryCredentialStore, createInMemoryFactStore, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
+import { createModelRouter, createInMemoryOperatorStore, createInMemoryAdapter, createInMemoryAuditStore, createInMemoryCredentialStore, createInMemoryFactStore,
+  createInMemoryMemoryItemStore, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
 import { Body, type CanActivate, Controller, Delete, Get, type ExecutionContext, Injectable, Module, Param, Patch, Post, Query, Req, SetMetadata, Sse, UnauthorizedException } from '@nestjs/common';
 import { APP_GUARD, NestFactory, Reflector } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
@@ -100,6 +101,7 @@ const options: DolfinhosModuleOptions<Ctx> = {
   audit: createInMemoryAuditStore(),
   knowledge: createInMemoryKnowledgeStore(),
   facts: createInMemoryFactStore(),
+  memoryItems: createInMemoryMemoryItemStore(),
   operators: createInMemoryOperatorStore(),
   credentials: { store: credentialStore, providers: { deepseek: { label: 'DeepSeek', validate: async (v) => (v.endsWith('ok') ? true : 'Chave recusada pelo provedor.') } } },
   models: createModelRouter({
@@ -273,6 +275,20 @@ describe('administração', () => {
     expect((await del(`/dolfinhos/facts/${contact.id}`, 'bia:AGENT')).status).toBe(403);
     expect((await del(`/dolfinhos/facts/${mine.id}`, 'bia:AGENT')).status).toBe(200);
     expect((await del(`/dolfinhos/facts/${mine.id}`, 'bia:AGENT')).status).toBe(404);
+
+    // Memória de processos: quem administra revisa; cada pessoa vê e apaga só o que vale para ela.
+    expect((await get('/dolfinhos/memory-items', 'bia:AGENT')).status).toBe(403);
+    expect((await post('/dolfinhos/memory-items', { kind: 'restriction', title: 'Boleto', text: 'Nunca por WhatsApp' }, 'bia:AGENT')).status).toBe(403);
+    expect((await post('/dolfinhos/memory-items', { kind: 'restriction', title: 'Boleto', text: 'Nunca por WhatsApp', deny: {} })).status).toBe(400);
+    const rule = await post('/dolfinhos/memory-items', { kind: 'restriction', title: 'Boleto', text: 'Nunca enviar boleto por WhatsApp', status: 'proposed' });
+    expect(rule.json).toMatchObject({ status: 'proposed', createdBy: { id: 'ana' } });
+    expect((await post('/dolfinhos/memory-items', { ...rule.json, status: 'active' })).json).toMatchObject({ id: rule.json.id, status: 'active' });
+    const pref = await post('/dolfinhos/memory-items', { kind: 'preference', scope: { type: 'user', id: 'bia' }, title: 'Resumo', text: 'Resumo em tópicos' });
+    expect((await (await get('/dolfinhos/memory-items?mine=1', 'bia:AGENT')).json()).map((i: { title: string }) => i.title)).toEqual(['Resumo']);
+    expect((await (await get('/dolfinhos/memory-items?kind=restriction')).json()).map((i: { title: string }) => i.title)).toEqual(['Boleto']);
+    expect((await del(`/dolfinhos/memory-items/${rule.json.id}`, 'bia:AGENT')).status).toBe(403);
+    expect((await del(`/dolfinhos/memory-items/${pref.json.id}`, 'bia:AGENT')).status).toBe(200);
+    expect((await del(`/dolfinhos/memory-items/${pref.json.id}`)).status).toBe(404);
 
     const put = (path: string, body: unknown, user = 'ana:ADMIN') => fetch(base + path, { method: 'PUT', headers: { authorization: `Bearer ${user}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     expect((await get('/dolfinhos/credentials', 'bia:AGENT')).status).toBe(403);

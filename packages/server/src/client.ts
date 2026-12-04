@@ -33,6 +33,11 @@ import {
   type KnowledgeDoc,
   type KnowledgeHit,
   type KnowledgeStore,
+  type MemoryItem,
+  type MemoryItemStore,
+  type MemoryKind,
+  type MemoryScope,
+  type MemoryStatus,
   avatarFromSeed,
   CHIEF_OPERATOR_ID,
   ensureChief,
@@ -54,6 +59,8 @@ import {
   type SessionState,
   type SettingsStore,
   type TenantSettings,
+  memoryItemInputSchema,
+  restrictionRules,
 } from '@dolfinhos/core';
 import type { ModelMessage } from 'ai';
 import { z } from 'zod';
@@ -72,6 +79,14 @@ export interface RunFinishedInfo<TCtx extends object> {
   meta: Record<string, unknown> | null;
   result: ChatResult;
   ctx: TCtx;
+}
+
+/** Onde guardar o episódio de uma execução. */
+export interface EpisodeTarget {
+  scope: MemoryScope;
+  /** Padrão: `internal`. */
+  audience?: KnowledgeAudience;
+  title?: string;
 }
 
 /** Gatilho fixo da aplicação: quando o evento acontecer, roda uma tarefa. */
@@ -150,6 +165,17 @@ export interface DolfinhosConfig<TCtx extends object = ServerContext> {
   knowledge?: KnowledgeStore;
   /** Memória de longo prazo: fatos sobre contatos e pessoas da equipe. */
   facts?: FactStore;
+  /**
+   * Memória de processos: procedimentos, restrições, preferências e episódios.
+   * Restrições da empresa com bloqueio viram regras `deny` em toda execução.
+   */
+  memoryItems?: MemoryItemStore;
+  /**
+   * Grava um episódio (resumo do que foi feito) ao fim de cada execução que
+   * alterou alguma coisa. `true`: só para pessoas da equipe, no escopo delas.
+   * Uma função escolhe o escopo (ex.: o cliente de um bot) ou `null` para pular.
+   */
+  episodes?: boolean | ((info: RunFinishedInfo<TCtx>) => EpisodeTarget | null | Promise<EpisodeTarget | null>);
   /** Operadores de cada empresa (nome, rosto, função e restrições). Passe o mesmo ao `createOrchestrator`. */
   operators?: OperatorStore;
   /**
@@ -304,6 +330,15 @@ export interface Dolfinhos<TCtx extends object = ServerContext> {
     subjects(args: { tenantId: string | null; type?: string }): Promise<Array<FactSubject & { count: number; lastAt: string }>>;
     list(args: { tenantId: string | null; subject: Pick<FactSubject, 'type' | 'id'> }): Promise<Fact[]>;
     get(tenantId: string | null, id: string): Promise<Fact | null>;
+    remove(tenantId: string | null, id: string): Promise<void>;
+  };
+  /** Memória de processos (procedimentos, restrições, preferências, episódios). */
+  memoryItems: {
+    /** Inclui propostas e vencidas, mais recentes primeiro. */
+    list(tenantId: string | null, filter?: { kind?: MemoryKind; status?: MemoryStatus; scope?: Pick<MemoryScope, 'type' | 'id'> }): Promise<MemoryItem[]>;
+    get(tenantId: string | null, id: string): Promise<MemoryItem | null>;
+    /** Valida e grava (cria sem `id`; aprova com `status: 'active'`). Lança `SettingsValidationError` se o formato estiver errado. */
+    save(tenantId: string | null, value: unknown, by?: Actor): Promise<MemoryItem>;
     remove(tenantId: string | null, id: string): Promise<void>;
   };
   /** Operadores da empresa. A lista sempre inclui o chefe (criado na primeira leitura). */
@@ -673,23 +708,59 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
   }
 
   async function finished(prepared: Prepared, ctx: TCtx, source: RunSource, result: ChatResult) {
-    if (!config.onRunFinished) return;
     const { state } = prepared;
+    const info: RunFinishedInfo<TCtx> = {
+      source,
+      sessionId: state.id,
+      pod: state.pod ?? 'app',
+      tenantId: state.tenantId,
+      actor: state.actor ?? null,
+      channel: state.channel ?? null,
+      meta: state.meta ?? null,
+      result,
+      ctx,
+    };
+    await recordEpisode(prepared, info).catch(report);
+    if (!config.onRunFinished) return;
     try {
-      await config.onRunFinished({
-        source,
-        sessionId: state.id,
-        pod: state.pod ?? 'app',
-        tenantId: state.tenantId,
-        actor: state.actor ?? null,
-        channel: state.channel ?? null,
-        meta: state.meta ?? null,
-        result,
-        ctx,
-      });
+      await config.onRunFinished(info);
     } catch (error) {
       report(error);
     }
+  }
+
+  /** Episódio: o pedido, o que foi alterado e a resposta, sem chamar o modelo de novo. */
+  async function recordEpisode(prepared: Prepared, info: RunFinishedInfo<TCtx>) {
+    if (!config.memoryItems || !config.episodes || info.result.status !== 'completed') return;
+    const catalog = new Map(podOf(prepared.state).catalog.map((t) => [t.name, t]));
+    const done = [
+      ...new Set(
+        info.result.events.flatMap((e) =>
+          e.type === 'tool.result' && e.status === 'success' && catalog.has(e.toolName) && catalog.get(e.toolName)!.kind !== 'read' ? [e.title ?? e.toolName] : [],
+        ),
+      ),
+    ];
+    if (!done.length) return;
+    const actor = info.actor;
+    const target =
+      config.episodes === true ? (actor?.type === 'user' ? { scope: { type: 'user', id: actor.id, ...(actor.name ? { label: actor.name } : {}) } } : null) : await config.episodes(info);
+    if (!target) return;
+    const clip = (text: string, max: number) => {
+      const flat = text.replace(/\s+/g, ' ').trim();
+      return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+    };
+    const asked = clip(prepared.input.message ?? '', 300);
+    await config.memoryItems.save({
+      tenantId: info.tenantId,
+      kind: 'episode',
+      scope: target.scope,
+      audience: target.audience ?? 'internal',
+      title: clip(target.title ?? (asked || done.join(', ')), 120),
+      text: [asked ? `Pedido: ${asked}` : '', `Feito: ${done.join('; ')}`, info.result.text ? `Resposta: ${clip(info.result.text, 600)}` : ''].filter(Boolean).join('\n'),
+      status: 'active',
+      expiresAt: null,
+      createdBy: actor ? { type: actor.type, id: actor.id, ...(actor.name ? { name: actor.name } : {}) } : null,
+    });
   }
 
   /** Roda o pod sobre a sessão reservada, emitindo eventos e gravando o resultado. */
@@ -710,6 +781,11 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         return;
       }
       const c = ctx as { actor?: Actor; channel?: string };
+      // Restrições aprovadas na memória com bloqueio entram como regras da empresa: só restringem.
+      const tenantRules = [
+        ...(settings?.rules ?? []),
+        ...(config.memoryItems ? restrictionRules(await config.memoryItems.list({ tenantId: state.tenantId, kind: 'restriction', status: 'active', scopes: [{ type: 'tenant', id: '' }] })) : []),
+      ];
       const run = runPod({
         pod: podOf(state),
         ctx,
@@ -723,7 +799,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         ...(input.approval ? { approval: { ...input.approval, ...(decidedBy ? { decidedBy } : {}) } } : {}),
         abortSignal: signal,
         policies: [config.policies ?? []],
-        ...(settings?.rules?.length ? { tenantPolicies: settings.rules } : {}),
+        ...(tenantRules.length ? { tenantPolicies: tenantRules } : {}),
         // As preferências da empresa são para o assistente interno; bots de cliente têm o próprio prompt.
         ...(settings?.instructions && !state.pod ? { instructions: settings.instructions } : {}),
         ...(config.audit
@@ -1144,6 +1220,46 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       },
       async remove(tenantId, id) {
         await config.facts?.remove(tenantId, id);
+      },
+    },
+
+    memoryItems: {
+      async list(tenantId, filter = {}) {
+        if (!config.memoryItems) return [];
+        return config.memoryItems.list({
+          tenantId,
+          includeExpired: true,
+          limit: 500,
+          ...(filter.kind ? { kind: filter.kind } : {}),
+          ...(filter.status ? { status: filter.status } : {}),
+          ...(filter.scope ? { scopes: [filter.scope] } : {}),
+        });
+      },
+      async get(tenantId, id) {
+        return config.memoryItems ? config.memoryItems.get(tenantId, id) : null;
+      },
+      async save(tenantId, value, by) {
+        const store = config.memoryItems;
+        if (!store) throw new Error('Dolfinhos: configure `memoryItems` para gravar a memória de processos.');
+        const parsed = memoryItemInputSchema.safeParse(value);
+        if (!parsed.success) {
+          throw new SettingsValidationError(parsed.error.issues.map((i) => `${i.path.join('.') || '(raiz)'}: ${i.message}`).join('; '));
+        }
+        const { id, deny, reason, ...data } = parsed.data;
+        const previous = id ? await store.get(tenantId, id) : null;
+        if (id && !previous) throw new SettingsValidationError('Esta memória não existe mais.');
+        return store.save({
+          ...data,
+          ...(id ? { id } : {}),
+          ...(deny ? { deny: deny as MemoryItem['deny'] } : {}),
+          ...((reason ?? previous?.reason) ? { reason: (reason ?? previous?.reason)! } : {}),
+          tenantId,
+          createdBy: previous ? previous.createdBy : by ? { type: by.type, id: by.id, ...(by.name ? { name: by.name } : {}) } : null,
+          ...(by ? { reviewedBy: by.name ?? by.id } : {}),
+        });
+      },
+      async remove(tenantId, id) {
+        await config.memoryItems?.remove(tenantId, id);
       },
     },
 

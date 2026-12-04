@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { ModelConfigError, OperatorConflictError, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
+import { ModelConfigError, OperatorConflictError, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
 import {
   createDolfinhos,
   CredentialValidationError,
@@ -104,6 +104,13 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
   knowledge?: KnowledgeStore;
   /** Memória de fatos (rotas `/dolfinhos/facts`). */
   facts?: FactStore;
+  /**
+   * Memória de processos (rotas `/dolfinhos/memory-items`): quem administra
+   * revisa propostas, cria e apaga; cada pessoa vê e apaga as preferências dela.
+   */
+  memoryItems?: MemoryItemStore;
+  /** Grava episódios ao fim das execuções que alteraram algo (veja `createDolfinhos`). */
+  episodes?: NonNullable<Parameters<typeof createDolfinhos>[0]['episodes']>;
   /**
    * Operadores (rotas `/dolfinhos/operators`): quem está no painel vê os
    * ativos; quem administra cria, edita, pausa e ativa. Passe o mesmo ao
@@ -244,6 +251,8 @@ export class DolfinhosService implements OnApplicationBootstrap {
       ...(options.usage ? { usage: options.usage } : {}),
       ...(options.knowledge ? { knowledge: options.knowledge } : {}),
       ...(options.facts ? { facts: options.facts } : {}),
+      ...(options.memoryItems ? { memoryItems: options.memoryItems } : {}),
+      ...(options.episodes ? { episodes: options.episodes } : {}),
       ...(options.operators ? { operators: options.operators } : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
       ...(options.models ? { models: options.models } : {}),
@@ -255,7 +264,7 @@ export class DolfinhosService implements OnApplicationBootstrap {
       ...(options.onError ? { onError: options.onError } : {}),
     });
     if (options.migrate !== false) {
-      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.operators, options.credentials?.store]) {
+      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.memoryItems, options.operators, options.credentials?.store]) {
         const migrate = (store as { migrate?: () => Promise<void> } | undefined)?.migrate;
         if (migrate) await migrate.call(store).catch((e: unknown) => options.onError?.(e));
       }
@@ -680,6 +689,60 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       const own = !!self && fact.subject.type === self.type && fact.subject.id === self.id;
       if (!own && !this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
       await this.service.client.facts.remove(tenantId, id);
+      json(res, 200, { ok: true });
+    }
+
+    /**
+     * Memória de processos. Quem administra vê tudo (filtros `kind` e `status`);
+     * com `mine=1`, cada pessoa vê só o que vale para ela.
+     */
+    @Get('memory-items')
+    async memoryItems(@Req() req: any, @Res() res: unknown, @Query('kind') kind?: string, @Query('status') status?: string, @Query('mine') mine?: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      const tenantId = this.service.client.tenantOf(ctx);
+      if (mine) {
+        const self = this.service.selfSubject(ctx);
+        return json(res, 200, self ? await this.service.client.memoryItems.list(tenantId, { scope: self }) : []);
+      }
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      const kinds = ['procedure', 'restriction', 'preference', 'episode'] as const;
+      json(
+        res,
+        200,
+        await this.service.client.memoryItems.list(tenantId, {
+          ...(kinds.includes(kind as never) ? { kind: kind as (typeof kinds)[number] } : {}),
+          ...(status === 'proposed' || status === 'active' ? { status } : {}),
+        }),
+      );
+    }
+
+    /** Cria, edita ou aprova (`status: 'active'`). Só quem administra. */
+    @Post('memory-items')
+    async memoryItemSave(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.memoryItems.save(this.service.client.tenantOf(ctx), body, ctx.actor as Actor | undefined));
+      } catch (error) {
+        if (error instanceof SettingsValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    /** Apaga (recusar uma proposta também é apagar). Cada pessoa apaga as próprias preferências. */
+    @Delete('memory-items/:id')
+    async memoryItemRemove(@Req() req: any, @Res() res: unknown, @Param('id') id: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      const tenantId = this.service.client.tenantOf(ctx);
+      const item = await this.service.client.memoryItems.get(tenantId, id);
+      if (!item) return json(res, 404, { error: { code: 'not_found', message: 'Esta memória não existe mais.' } });
+      const self = this.service.selfSubject(ctx);
+      const own = !!self && item.scope.type === self.type && item.scope.id === self.id;
+      if (!own && !this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      await this.service.client.memoryItems.remove(tenantId, id);
       json(res, 200, { ok: true });
     }
 

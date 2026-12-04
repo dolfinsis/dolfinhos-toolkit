@@ -12,6 +12,7 @@ export type {
   HandleResult,
   HistoryResult,
   RunFinishedInfo,
+  EpisodeTarget,
   RunSource,
   TriggerDefinition,
 } from './client.js';
