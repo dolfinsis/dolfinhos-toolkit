@@ -216,6 +216,21 @@ export interface UsageSummary {
   budget: { monthly: number } | null;
 }
 
+/** O que mudou nas ações da aplicação numa subida (`GET /capabilities/changes`). */
+export interface CatalogDiff {
+  at: string;
+  added: string[];
+  removed: string[];
+  changed: Array<{ name: string; fields: Array<'kind' | 'risk' | 'parameters'>; before: { kind: string; risk: string }; after: { kind: string; risk: string } }>;
+}
+
+/** Operador que perdeu ações: nenhuma combina mais (`empty`) ou ações citadas pelo nome sumiram. */
+export interface OperatorCatalogIssue {
+  operatorId: string;
+  empty: boolean;
+  missing: string[];
+}
+
 /** Números de um operador no período (`GET /operators/stats`). */
 export interface OperatorStats {
   operatorId: string;
@@ -440,8 +455,9 @@ export function createStudioClient(options: StudioClientOptions = {}) {
     operators: () => request<Operator[]>('GET', '/operators'),
     /** Cria (sem `version`) ou edita (com a `version` lida). */
     saveOperator: (operator: OperatorDraft) => request<Operator>('POST', '/operators', operator),
+    capabilityChanges: () => request<{ history: CatalogDiff[]; operators: OperatorCatalogIssue[] }>('GET', '/capabilities/changes'),
     reports: (params: { schedule?: string; limit?: number } = {}) => request<ScheduledReport[]>('GET', `/reports${q({ schedule: params.schedule, limit: params.limit?.toString() })}`),
-        operatorStats: (params: { from?: string; to?: string } = {}) => request<{ currency: string | null; operators: OperatorStats[] }>('GET', `/operators/stats${q(params)}`),
+    operatorStats: (params: { from?: string; to?: string } = {}) => request<{ currency: string | null; operators: OperatorStats[] }>('GET', `/operators/stats${q(params)}`),
     knowledge: () => request<KnowledgeDoc[]>('GET', '/knowledge'),
     saveKnowledge: (doc: Partial<Pick<KnowledgeDoc, 'id'>> & Pick<KnowledgeDoc, 'title' | 'content' | 'audience'> & { tags?: string[] }) =>
       request<KnowledgeDoc>('POST', '/knowledge', doc),

@@ -1,7 +1,7 @@
 import { AVATAR_COLORS, HEAD_SHAPES, type AvatarSpec, type HeadShape } from '@dolfinhos/avatar';
 import { OperatorHead } from '@dolfinhos/avatar/react';
 import { useId, useMemo, useState } from 'react';
-import { useResource, useStudio, type Kind, type Operator, type OperatorDraft, type OperatorSelector, type OperatorStats, type OperatorStatus } from './api.js';
+import { useResource, useStudio, type CatalogDiff, type Kind, type OperatorCatalogIssue, type Operator, type OperatorDraft, type OperatorSelector, type OperatorStats, type OperatorStatus } from './api.js';
 import { Badge, Button, Empty, Field, formatDateTime, formatMoney, formatNumber, Loading, Notice, Section } from './ui.js';
 
 const CHIEF = 'chefe';
@@ -119,11 +119,44 @@ const blank = (n: number): Draft => ({
   limits: NO_LIMITS,
 });
 
+const FIELD: Record<'kind' | 'risk' | 'parameters', string> = { kind: 'tipo', risk: 'risco', parameters: 'parâmetros' };
+
+/** O que mudou nas ações da aplicação na última subida, para revisar regras e operadores. */
+function CatalogNotice({ diff, locale }: { diff: CatalogDiff; locale: string }) {
+  const lines = [
+    diff.added.length ? `Entraram: ${diff.added.join(', ')}.` : '',
+    diff.removed.length ? `Saíram: ${diff.removed.join(', ')}.` : '',
+    diff.changed.length ? `Mudaram: ${diff.changed.map((c) => `${c.name} (${c.fields.map((f) => FIELD[f]).join(', ')})`).join(', ')}.` : '',
+  ].filter(Boolean);
+  return (
+    <Notice>
+      <strong>
+        As ações da aplicação mudaram em <time dateTime={diff.at}>{formatDateTime(diff.at, locale)}</time>.
+      </strong>{' '}
+      {lines.join(' ')} Confira se as regras e as áreas dos operadores continuam certas.
+    </Notice>
+  );
+}
+
+function IssueLine({ issue }: { issue: OperatorCatalogIssue }) {
+  return (
+    <p className="dlf-item-meta">
+      <Badge tone="warning">{issue.empty ? 'Sem ações' : 'Ações que sumiram'}</Badge>{' '}
+      {issue.empty ? 'Nenhuma ação combina mais com as áreas.' : `Não existem mais: ${issue.missing.join(', ')}.`}
+    </p>
+  );
+}
+
 /** A equipe de operadores da empresa: quem é cada um, o que pode fazer e o que nunca faz. */
 export function OperatorsTeam() {
   const { client, locale } = useStudio();
   const operators = useResource(() => client.operators(), [client]);
   const capabilities = useResource(() => client.capabilities(), [client]);
+  const changes = useResource(() => client.capabilityChanges(), [client]);
+  const issues = new Map((changes.data?.operators ?? []).map((i) => [i.operatorId, i]));
+  // Mostra a última mudança das ações por 30 dias.
+  const latest = changes.data?.history[0];
+  const recent = latest && Date.now() - Date.parse(latest.at) < 30 * 86_400_000 ? latest : null;
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
@@ -174,6 +207,7 @@ export function OperatorsTeam() {
         }
       >
         {message && <Notice tone={message.tone}>{message.text}</Notice>}
+        {recent && <CatalogNotice diff={recent} locale={locale} />}
         {operators.error && <Notice tone="error">{operators.error}</Notice>}
         {operators.loading && !operators.data && <Loading />}
 
@@ -227,6 +261,7 @@ export function OperatorsTeam() {
                         {op.id === CHIEF ? 'Usa as consultas e distribui o trabalho' : `Áreas: ${areas(op)}`} · atualizado em{' '}
                         <time dateTime={op.updatedAt}>{formatDateTime(op.updatedAt, locale)}</time>
                       </p>
+                      {issues.get(op.id) && <IssueLine issue={issues.get(op.id)!} />}
                     </div>
                   </div>
                   <div className="dlf-actions">
