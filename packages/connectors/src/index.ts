@@ -1,10 +1,12 @@
 export { resolveRef, untrusted, zodFromJsonSchema } from './schema.js';
 export {
+  assertPublicHost,
   BlockedRequestError,
   braveSearch,
   checkDomain,
   htmlToText,
   isBlockedAddress,
+  publicLookup,
   safeFetch,
   tavilySearch,
   webTools,
@@ -32,6 +34,7 @@ export {
   type WebhookInput,
   type WhatsAppCloudOptions,
 } from './whatsapp.js';
-export { buildMime, emailTools, parseAddress, replyToEmails, sendSmtp, type EmailMessage, type EmailReplyOptions, type EmailToolsOptions, type SmtpOptions } from './email.js';
+export { buildMime, emailTools, parseAddress, replyToEmails, sendSmtp, verifySmtp, type EmailMessage, type EmailReplyOptions, type EmailToolsOptions, type SmtpOptions } from './email.js';
 export { decodeWords, fetchUnread, parseEmail, type ImapOptions, type InboundEmail } from './imap.js';
 export { createOAuth2, googleOAuth, microsoftOAuth, OAuthNotConnectedError, type OAuth2Config, type OAuth2Connection } from './oauth.js';
+export { builtinConnectors, evolutionConnector, smtpConnector, webSearchConnector, whatsappCloudConnector, type ConnectorOptions } from './connectors.js';

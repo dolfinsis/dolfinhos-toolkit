@@ -4,6 +4,7 @@ import * as tls from 'node:tls';
 import { defineTool, redactSecrets, type DolfinhosTool, type ServerContext } from '@dolfinhos/core';
 import { z } from 'zod';
 import { fetchUnread, type ImapOptions, type InboundEmail } from './imap.js';
+import { assertPublicHost, publicLookup } from './web.js';
 import type { ChatCapable } from './whatsapp.js';
 
 export interface SmtpOptions {
@@ -22,6 +23,8 @@ export interface SmtpOptions {
   timeoutMs?: number;
   /** Nome que o servidor vê no EHLO. Padrão: `dolfinhos.local`. */
   clientName?: string;
+  /** Recusa servidor na rede interna (para hosts digitados pela empresa). Padrão: não. */
+  publicOnly?: boolean;
 }
 
 export interface EmailMessage {
@@ -128,14 +131,26 @@ function replies(socket: net.Socket) {
 
 /** Envia um e-mail por SMTP. Devolve o `Message-ID` gerado. */
 export async function sendSmtp(options: SmtpOptions, message: EmailMessage): Promise<{ messageId: string }> {
-  const port = options.port ?? 587;
-  const requireTLS = options.requireTLS !== false;
   const recipients = [...message.to, ...(message.cc ?? [])].map((a) => parseAddress(a).address);
   if (!recipients.length) throw new Error('Informe pelo menos um destinatário.');
   const data = buildMime(options.from, message);
   const messageId = data.match(/^Message-ID: (.+)$/m)![1]!;
+  await smtpSession(options, { recipients, data });
+  return { messageId };
+}
 
-  let socket: net.Socket = port === 465 ? tls.connect({ host: options.host, port, servername: options.host }) : net.connect({ host: options.host, port });
+/** Conecta, faz login e sai, sem enviar nada: confere host, porta, criptografia e senha. */
+export async function verifySmtp(options: SmtpOptions): Promise<void> {
+  await smtpSession(options, null);
+}
+
+async function smtpSession(options: SmtpOptions, mail: { recipients: string[]; data: string } | null) {
+  const port = options.port ?? 587;
+  const requireTLS = options.requireTLS !== false;
+  if (options.publicOnly) await assertPublicHost(options.host);
+  const lookup = options.publicOnly ? { lookup: publicLookup as any } : {};
+
+  let socket: net.Socket = port === 465 ? tls.connect({ host: options.host, port, servername: options.host, ...lookup }) : net.connect({ host: options.host, port, ...lookup });
   socket.setTimeout(options.timeoutMs ?? 20_000, () => socket.destroy(new Error('O servidor de e-mail demorou demais para responder.')));
   let reader = replies(socket);
   const expect = async (codes: number[], what: string) => {
@@ -188,19 +203,20 @@ export async function sendSmtp(options: SmtpOptions, message: EmailMessage): Pro
         await expect([235], 'o login');
       }
     }
-    send(`MAIL FROM:<${parseAddress(options.from).address}>`);
-    await expect([250], 'o remetente');
-    for (const to of recipients) {
-      send(`RCPT TO:<${to}>`);
-      await expect([250, 251], `o destinatário ${to}`);
+    if (mail) {
+      send(`MAIL FROM:<${parseAddress(options.from).address}>`);
+      await expect([250], 'o remetente');
+      for (const to of mail.recipients) {
+        send(`RCPT TO:<${to}>`);
+        await expect([250, 251], `o destinatário ${to}`);
+      }
+      send('DATA');
+      await expect([354], 'o envio');
+      // Linhas que começam com ponto ganham outro ponto (o ponto sozinho encerra a mensagem).
+      socket.write(`${mail.data.replace(/\r\n\./g, '\r\n..')}\r\n.\r\n`);
+      await expect([250], 'a mensagem');
     }
-    send('DATA');
-    await expect([354], 'o envio');
-    // Linhas que começam com ponto ganham outro ponto (o ponto sozinho encerra a mensagem).
-    socket.write(`${data.replace(/\r\n\./g, '\r\n..')}\r\n.\r\n`);
-    await expect([250], 'a mensagem');
     send('QUIT');
-    return { messageId };
   } finally {
     socket.end();
     socket.destroy();

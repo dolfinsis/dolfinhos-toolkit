@@ -173,6 +173,32 @@ function request(url: URL, options: SafeFetchOptions, signal: AbortSignal) {
   });
 }
 
+/**
+ * `lookup` para `net.connect`/`tls.connect` que recusa a rede interna: o IP é
+ * conferido na hora de conectar. Use com hosts que a empresa digitou (SMTP,
+ * servidor próprio), para ninguém apontar o servidor para dentro da sua rede.
+ */
+export function publicLookup(hostname: string, opts: any, callback: (...args: any[]) => void) {
+  dnsLookup(hostname, { ...opts, all: true }, (error, addresses: LookupAddress[]) => {
+    if (error) return callback(error);
+    const list = Array.isArray(addresses) ? addresses : [];
+    if (!list.length) return callback(new BlockedRequestError(`Não encontrei o endereço de ${hostname}.`));
+    if (list.some((a) => isBlockedAddress(a.address))) return callback(new BlockedRequestError('Endereço da rede interna bloqueado.'));
+    if (opts?.all) return callback(null, list);
+    callback(null, list[0]!.address, list[0]!.family);
+  });
+}
+
+/** Recusa host da rede interna (IP literal ou nome que resolve para ela). */
+export async function assertPublicHost(host: string) {
+  const h = host.replace(/^\[|\]$/g, '');
+  if (isIP(h)) {
+    if (isBlockedAddress(h)) throw new BlockedRequestError('Endereço da rede interna bloqueado.');
+    return;
+  }
+  await new Promise<void>((resolve, reject) => publicLookup(h, { all: true }, (error: Error | null) => (error ? reject(error) : resolve())));
+}
+
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
 /** Texto legível de uma página HTML (sem scripts, estilos e tags). */
@@ -240,8 +266,8 @@ export function tavilySearch(options: { apiKey: string; fetch?: typeof fetch }):
 }
 
 export interface WebToolsOptions<TCtx extends object> extends Omit<SafeFetchOptions, 'allow' | 'deny' | 'signal'> {
-  /** Sem provedor, só a leitura de páginas entra. */
-  search?: SearchProvider;
+  /** Sem provedor, só a leitura de páginas entra. Pode ser um por empresa (recebe o contexto). */
+  search?: SearchProvider | ((ctx: TCtx) => SearchProvider | Promise<SearchProvider>);
   /** Sites permitidos e bloqueados (por empresa, se quiser: recebe o contexto). */
   domains?: DomainRules | ((ctx: TCtx) => DomainRules | Promise<DomainRules>);
   /** Tamanho máximo do texto entregue ao modelo. Padrão: 20 000 caracteres. */
@@ -291,7 +317,7 @@ export function webTools<TCtx extends object = ServerContext>(options: WebToolsO
         parameters: z.object({ consulta: z.string().min(2).max(300), limite: z.number().int().min(1).max(10).optional() }),
         async execute({ consulta, limite }, ctx: TCtx, meta) {
           const domains = await rules(ctx);
-          const results = await provider.search(consulta, { limit: limite ?? 5, ...(meta.abortSignal ? { signal: meta.abortSignal } : {}) });
+          const results = await (typeof provider === 'function' ? await provider(ctx) : provider).search(consulta, { limit: limite ?? 5, ...(meta.abortSignal ? { signal: meta.abortSignal } : {}) });
           // Resultados de sites bloqueados nem aparecem.
           const allowed = results.filter((r) => {
             try {
