@@ -12,6 +12,7 @@ export { createJobsTableSQL, createPostgresJobQueue } from './queue.js';
 export { createPostgresTaskStore, createTasksTableSQL } from './board.js';
 export { createPostgresEventBus } from './bus.js';
 export { createPostgresReportStore, createReportsTableSQL } from './reports.js';
+export { createCatalogTableSQL, createPostgresCatalogStore } from './catalog.js';
 export type { PostgresEventBusOptions } from './bus.js';
 export type { PostgresCredentialOptions } from './credentials.js';
 
