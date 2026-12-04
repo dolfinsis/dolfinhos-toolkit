@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { ModelConfigError, OperatorConflictError, TaskConflictError, type TaskStore, type EventBus, type TelemetryTracer, type ReportStore, type CatalogDiff, type CatalogStore, type ScheduledReport, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
 import {
   createDolfinhos,
+  ConnectorValidationError,
   CredentialValidationError,
   sendNodeMcpResponse,
   sendNodeResponse,
@@ -159,6 +160,12 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
   /** Chaves de API por empresa (rotas `/dolfinhos/credentials`, só para quem administra). */
   credentials?: NonNullable<Parameters<typeof createDolfinhos>[0]['credentials']>;
   /**
+   * Conectores que a empresa liga no Studio (rotas `/dolfinhos/connectors`, só
+   * para quem administra). Precisa de `credentials`. Passe as ações ao pod com
+   * `connectorTools(connectors, credentials.store)`.
+   */
+  connectors?: NonNullable<Parameters<typeof createDolfinhos>[0]['connectors']>;
+  /**
    * Como a memória chama a própria pessoa que está no painel, para ela ver e
    * apagar as preferências dela. Padrão: `{ type: 'user', id: actor.id }`.
    */
@@ -301,6 +308,7 @@ export class DolfinhosService implements OnApplicationBootstrap, OnApplicationSh
       ...(options.episodes ? { episodes: options.episodes } : {}),
       ...(options.operators ? { operators: options.operators } : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
+      ...(options.connectors ? { connectors: options.connectors } : {}),
       ...(options.models ? { models: options.models } : {}),
       ...(options.pricing ? { pricing: options.pricing } : {}),
       ...(options.policies ? { policies: options.policies } : {}),
@@ -1031,6 +1039,72 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       if (!ctx) return json(res, 401, UNAUTHORIZED);
       if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
       await this.service.client.credentials.remove(this.service.client.tenantOf(ctx), name, ctx.actor as Actor | undefined);
+      json(res, 200, { ok: true });
+    }
+
+    /** Conectores disponíveis e a situação de cada um na empresa (segredos só pelo final). */
+    @Get('connectors')
+    async connectors(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(res, 200, await this.service.client.connectors.list(this.service.client.tenantOf(ctx)));
+    }
+
+    /** Testa os dados no provedor sem gravar. */
+    @Post('connectors/:id/test')
+    async testConnector(@Req() req: any, @Res() res: unknown, @Param('id') id: string, @Body() body: { values?: unknown } | undefined) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.connectors.test(this.service.client.tenantOf(ctx), id, body?.values));
+      } catch (error) {
+        if (error instanceof ConnectorValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    /** Testa e grava ligado (criptografado). Segredo em branco mantém o salvo. */
+    @Put('connectors/:id')
+    async saveConnector(@Req() req: any, @Res() res: unknown, @Param('id') id: string, @Body() body: { values?: unknown } | undefined) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.connectors.save(this.service.client.tenantOf(ctx), id, body?.values, ctx.actor as Actor | undefined));
+      } catch (error) {
+        if (error instanceof ConnectorValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    /** Liga ou desliga sem apagar os dados. */
+    @Post('connectors/:id/enabled')
+    async enableConnector(@Req() req: any, @Res() res: unknown, @Param('id') id: string, @Body() body: { enabled?: unknown } | undefined) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      if (typeof body?.enabled !== 'boolean') return json(res, 400, { error: { code: 'bad_request', message: 'Envie enabled como true ou false.' } });
+      try {
+        json(res, 200, await this.service.client.connectors.setEnabled(this.service.client.tenantOf(ctx), id, body.enabled, ctx.actor as Actor | undefined));
+      } catch (error) {
+        if (error instanceof ConnectorValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    @Delete('connectors/:id')
+    async removeConnector(@Req() req: any, @Res() res: unknown, @Param('id') id: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        await this.service.client.connectors.remove(this.service.client.tenantOf(ctx), id, ctx.actor as Actor | undefined);
+      } catch (error) {
+        if (error instanceof ConnectorValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
       json(res, 200, { ok: true });
     }
 
