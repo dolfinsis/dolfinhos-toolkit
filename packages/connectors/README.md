@@ -10,7 +10,8 @@ Sem dependências além do `@dolfinhos/core`.
 | API com OpenAPI | `openApiTools` | pelo verbo: GET `read`, POST `create`, PUT/PATCH `update`, DELETE `delete` |
 | Servidor MCP externo | `mcpTools` | pelas anotações: só leitura `read`, destrutiva `delete`, o resto `action` |
 | WhatsApp (API oficial ou Evolution API) | `whatsappCloud`, `evolution`, `messagingTools`, `replyToMessages` | `send` |
-| E-mail (SMTP) | `emailTools`, `sendSmtp` | `send` |
+| E-mail (SMTP para enviar, IMAP para receber) | `emailTools`, `sendSmtp`, `fetchUnread`, `replyToEmails` | `send` |
+| OAuth2 (Google, Microsoft, outros) | `createOAuth2`, `googleOAuth`, `microsoftOAuth` | — |
 
 As ações `send` falam com alguém de fora, então as regras padrão do toolkit pedem aprovação antes de enviar.
 
@@ -118,7 +119,51 @@ const email = emailTools({
 - **Conexão:** usa STARTTLS na porta 587 ou TLS direto na porta 465, e por padrão recusa servidor sem criptografia.
 - **Conteúdo:** assunto e corpo vão em UTF-8.
 - **Segurança:** endereços e assuntos com quebra de linha são recusados, para ninguém injetar cabeçalhos.
-- **Ainda não:** receber e-mail (IMAP) e Gmail ou Microsoft 365 com OAuth.
+
+**Receber e responder** (rode num agendamento, por exemplo a cada minuto):
+
+```ts
+import { replyToEmails } from '@dolfinhos/connectors';
+
+await replyToEmails({
+  imap: { host: 'imap.empresa.com', user: 'atendimento@empresa.com', pass },
+  smtp: { host: 'smtp.empresa.com', user: 'atendimento@empresa.com', pass, from: 'Atendimento <atendimento@empresa.com>' },
+  dolfinhos,
+  pod: 'bot',
+  ctx: (email) => ({ tenantId: 'empresa-1', actor: { type: 'service', id: 'email' }, channel: 'bot' }),
+});
+```
+
+- **Leitura:** os não lidos, por IMAP com TLS (porta 993). As mensagens ficam marcadas como lidas.
+- **Conteúdo:** lê cabeçalhos codificados, quoted-printable, base64, multipart e HTML. Anexos ficam de fora.
+- **O que fica sem resposta:** remetentes automáticos (`noreply`, `mailer-daemon`).
+- **A resposta:** sai no mesmo fio (`In-Reply-To`). Quando o bot pede aprovação, sai depois, pela caixa de aprovações.
+
+Para ler a caixa sem responder, use `fetchUnread(imap, { limit, markSeen })`.
+
+## OAuth2 (Gmail, Microsoft 365, Google Tag Manager…)
+
+Cada empresa conecta a própria conta uma vez. O token fica no cofre de credenciais criptografado e é renovado sozinho antes de vencer, com uma renovação por empresa mesmo com pedidos simultâneos.
+
+```ts
+import { googleOAuth } from '@dolfinhos/connectors';
+
+const google = googleOAuth({ store: credentials, clientId, clientSecret, redirectUri: 'https://app.com/oauth/google/volta', scopes: ['https://mail.google.com/'] });
+
+// 1. Rota "Conectar Google" (só para quem administra a empresa)
+const { url, state, codeVerifier } = google.start(); // guarde state e codeVerifier num cookie assinado
+// 2. Rota de volta
+await google.finish({ tenantId, code: req.query.code, state: req.query.state, expectedState, codeVerifier, updatedBy: usuario.id });
+// 3. Uso
+const gmail = { host: 'imap.gmail.com', user: 'atendimento@empresa.com', accessToken: await google.accessToken(tenantId) };
+openApiTools({ spec: gtmSpec, headers: (ctx) => google.headers(ctx.tenantId) });
+```
+
+- Todo pedido usa PKCE, e o `state` é conferido na volta.
+- `microsoftOAuth` (Outlook e Graph) inclui `offline_access` sozinho, para a Microsoft devolver o refresh token.
+- `createOAuth2` serve para qualquer outro provedor.
+- SMTP e IMAP aceitam `accessToken` no lugar da senha (XOAUTH2).
+- Sem conexão, ou com acesso revogado, a ferramenta recebe `OAuthNotConnectedError`, com a mensagem do que fazer.
 
 ## Como entram no Dolfinhos
 

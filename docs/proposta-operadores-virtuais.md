@@ -73,7 +73,7 @@ interface OperatorDefinition {
 
 ### Fase F: conectores
 
-> **Situação (04/12/2026):** implementada em `@dolfinhos/connectors`: cliente MCP, importador OpenAPI, internet (`internet_buscar` e `internet_ler_pagina`, com proteção contra SSRF), WhatsApp (API oficial da Meta e Evolution API, com o contrato `ChannelMessage`) e envio de e-mail por SMTP. Pendentes: receber e-mail (IMAP), Gmail e Microsoft 365, e OAuth2 com renovação de token no cofre.
+> **Situação (04/12/2026):** implementada em `@dolfinhos/connectors`: cliente MCP, importador OpenAPI, internet (`internet_buscar` e `internet_ler_pagina`, com proteção contra SSRF), WhatsApp (API oficial da Meta e Evolution API, com o contrato `ChannelMessage`) e-mail (SMTP e IMAP, com XOAUTH2 para Gmail e Microsoft 365) e OAuth2 por empresa, com PKCE e renovação automática do token no cofre.
 
 Um contrato único para tudo que fica fora da aplicação:
 
