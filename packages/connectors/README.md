@@ -54,6 +54,10 @@ const financeiro = openApiTools({
 - Use `classify` quando o verbo não disser tudo, por exemplo um POST que só consulta.
 - Uma resposta de erro vira erro da ferramenta, com as chaves escondidas.
 
+## Descoberta de rotas (Express, Fastify, Next.js)
+
+`expressRoutes(app)`, `fastifyRoutes(fastify)` e `nextRoutes('app')` leem as rotas da aplicação; `openApiFromRoutes(rotas, { title, serverUrl, routes })` monta o OpenAPI 3 que o servidor separado (`APP_OPENAPI_URL`) e o `openApiTools` usam. Login, cadastro, webhooks e health ficam de fora (`DEFAULT_EXCLUDE`), caminhos com curinga são avisados e pulados, e `routes` ajusta título, tipo e risco ou esconde uma rota. Entregue a especificação numa rota que confira `isServiceRequest(req.headers.authorization, process.env.APP_SERVICE_TOKEN)`.
+
 ## Servidores MCP externos
 
 ```ts

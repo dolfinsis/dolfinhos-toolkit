@@ -38,3 +38,15 @@ export { buildMime, emailTools, parseAddress, replyToEmails, sendSmtp, verifySmt
 export { decodeWords, fetchUnread, parseEmail, type ImapOptions, type InboundEmail } from './imap.js';
 export { createOAuth2, googleOAuth, microsoftOAuth, OAuthNotConnectedError, type OAuth2Config, type OAuth2Connection } from './oauth.js';
 export { builtinConnectors, evolutionConnector, smtpConnector, webSearchConnector, whatsappCloudConnector, type ConnectorOptions } from './connectors.js';
+export {
+  DEFAULT_EXCLUDE,
+  expressRoutes,
+  fastifyRoutes,
+  isServiceRequest,
+  nextRoutes,
+  openApiFromRoutes,
+  type DiscoveredRoute,
+  type OpenApiFromRoutesOptions,
+  type RouteMethod,
+  type RouteOverride,
+} from './discover.js';
