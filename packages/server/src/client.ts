@@ -59,6 +59,10 @@ import {
   type UsageRecord,
   type UsageStore,
   type UsageSummary,
+  type UsageTotals,
+  type OperatorActivity,
+  type TelemetryTracer,
+  withSpan,
   type PolicyRule,
   type RunErrorCode,
   type ServerContext,
@@ -246,6 +250,12 @@ export interface DolfinhosConfig<TCtx extends object = ServerContext> {
   /** Também auditar consultas (padrão: só o que muda dados ou fala com alguém). */
   auditReads?: boolean;
   /**
+   * Tracer do OpenTelemetry (`trace.getTracer('dolfinhos')`): um span por
+   * execução (`invoke_agent`) e um por chamada de ferramenta (`execute_tool`),
+   * com empresa, operador, decisão, situação e tokens. Sem entradas nem saídas.
+   */
+  tracer?: TelemetryTracer;
+  /**
    * Dono da sessão. Por padrão: `tenantId`/`userId` do ctx ou, na falta, do
    * `ctx.actor`. A sessão só é carregada se o dono bater com o da requisição.
    */
@@ -335,6 +345,19 @@ export interface ChatArgs<TCtx extends object> {
   signal?: AbortSignal;
 }
 
+/** Números de um operador num período (`operators.stats`). */
+export interface OperatorStats extends Omit<OperatorActivity, 'operatorId'> {
+  operatorId: string;
+  name: string;
+  role: string;
+  status: Operator['status'];
+  usage: Omit<UsageTotals, 'runs'>;
+  /** Tarefas do quadro concluídas no período. */
+  tasksDone: number;
+  /** Tempo médio entre criar e concluir essas tarefas, em ms (`null` sem tarefas). */
+  avgTaskMs: number | null;
+}
+
 export interface Dolfinhos<TCtx extends object = ServerContext> {
   /** POST do painel: nova mensagem ou decisão de aprovação, respondida em SSE. */
   handle(args: HandleArgs<TCtx>): Promise<HandleResult>;
@@ -390,6 +413,8 @@ export interface Dolfinhos<TCtx extends object = ServerContext> {
      * `OperatorConflictError` se outra pessoa gravou antes.
      */
     save(tenantId: string | null, value: unknown, updatedBy?: string): Promise<Operator>;
+    /** Painel de cada operador no período: ações, decisões, erros, custo e tarefas concluídas. */
+    stats(query: { tenantId: string | null; from: string; to: string }): Promise<{ currency: string | null; operators: OperatorStats[] }>;
   };
   /** Chaves de API da empresa. As rotas só veem o final de cada chave; `get` é para o servidor. */
   credentials: {
@@ -1003,7 +1028,46 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
   }
 
   /** Roda o pod sobre a sessão reservada, emitindo eventos e gravando o resultado. */
-  async function execute(prepared: Prepared, ctx: TCtx, send: (event: DolfinhosEvent) => void, signal: AbortSignal, decidedBy?: Actor) {
+  /** `executeRun` dentro do span da execução, quando há `tracer`. */
+  function execute(prepared: Prepared, ctx: TCtx, send: (event: DolfinhosEvent) => void, signal: AbortSignal, decidedBy: Actor | undefined, source: RunSource) {
+    if (!config.tracer) return executeRun(prepared, ctx, send, signal, decidedBy);
+    const { state } = prepared;
+    const pod = state.pod ?? 'app';
+    return withSpan(
+      config.tracer,
+      `invoke_agent ${pod}`,
+      {
+        'gen_ai.operation.name': 'invoke_agent',
+        'dolfinhos.pod': pod,
+        'dolfinhos.session.id': state.id,
+        'dolfinhos.run.source': source,
+        ...(state.tenantId !== null ? { 'dolfinhos.tenant.id': state.tenantId } : {}),
+        ...(state.channel ? { 'dolfinhos.channel': state.channel } : {}),
+      },
+      (span) =>
+        executeRun(
+          prepared,
+          ctx,
+          (event) => {
+            if (event.type === 'run.completed') {
+              span?.setAttributes({
+                'dolfinhos.run.status': event.status,
+                'gen_ai.usage.input_tokens': event.usage.inputTokens,
+                'gen_ai.usage.output_tokens': event.usage.outputTokens,
+              });
+            } else if (event.type === 'run.error') {
+              span?.setAttributes({ 'dolfinhos.run.status': 'failed', 'error.type': event.code });
+              span?.setStatus({ code: 2, message: event.message });
+            }
+            send(event);
+          },
+          signal,
+          decidedBy,
+        ),
+    );
+  }
+
+  async function executeRun(prepared: Prepared, ctx: TCtx, send: (event: DolfinhosEvent) => void, signal: AbortSignal, decidedBy?: Actor) {
     const { memory: store } = requireRuntime();
     const { input, screen, state, claimed } = prepared;
     const runId = crypto.randomUUID();
@@ -1037,6 +1101,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         ...(input.message !== undefined ? { message: input.message } : {}),
         ...(input.approval ? { approval: { ...input.approval, ...(decidedBy ? { decidedBy } : {}) } } : {}),
         abortSignal: signal,
+        ...(config.tracer ? { tracer: config.tracer } : {}),
         policies: [config.policies ?? []],
         ...(tenantRules.length ? { tenantPolicies: tenantRules } : {}),
         // As preferências da empresa são para o assistente interno; bots de cliente têm o próprio prompt.
@@ -1122,6 +1187,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       },
       signal ?? new AbortController().signal,
       opts.decidedBy,
+      opts.source,
     );
     const result = summarize(prepared.state.id, events);
     await finished(prepared, ctx, opts.source, result);
@@ -1311,7 +1377,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
             events.push(event);
             write(encodeSSE(event));
           };
-          void execute(prepared, ctx, send, abort.signal).finally(() => {
+          void execute(prepared, ctx, send, abort.signal, undefined, 'panel').finally(() => {
             void finished(prepared, ctx, 'panel', summarize(prepared.state.id, events));
             clearInterval(heartbeat);
             if (!closed) {
@@ -1613,6 +1679,43 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
           },
           version,
         );
+      },
+      async stats({ tenantId, from, to }) {
+        const range = { tenantId, from, to };
+        const [operators, activity, usage, done] = await Promise.all([
+          config.operators ? ensureChief(config.operators, tenantId).then(() => config.operators!.list(tenantId)) : [],
+          config.audit?.activity ? config.audit.activity(range) : [],
+          config.usage ? config.usage.summary(range) : null,
+          // Mais recentes primeiro: o período cabe nas últimas 1000 concluídas.
+          config.board ? config.board.list({ tenantId, status: 'done', limit: 1000 }) : [],
+        ]);
+        const zero = { calls: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, cost: 0, unpricedCalls: 0 };
+        return {
+          currency: config.pricing?.currency ?? null,
+          operators: operators.map((op) => {
+            const act = activity.find((a) => a.operatorId === op.id);
+            const spent = usage?.byOperator?.find((u) => u.operatorId === op.id);
+            const tasks = done.filter((t) => t.assignee?.type === 'operator' && t.assignee.id === op.id && t.updatedAt >= from && t.updatedAt < to);
+            const total = tasks.reduce((sum, t) => sum + (Date.parse(t.updatedAt) - Date.parse(t.createdAt)), 0);
+            return {
+              operatorId: op.id,
+              name: op.name,
+              role: op.role,
+              status: op.status,
+              actions: act?.actions ?? 0,
+              auto: act?.auto ?? 0,
+              approved: act?.approved ?? 0,
+              rejected: act?.rejected ?? 0,
+              denied: act?.denied ?? 0,
+              errors: act?.errors ?? 0,
+              usage: spent
+                ? { calls: spent.calls, inputTokens: spent.inputTokens, cachedInputTokens: spent.cachedInputTokens, outputTokens: spent.outputTokens, cost: spent.cost, unpricedCalls: spent.unpricedCalls }
+                : zero,
+              tasksDone: tasks.length,
+              avgTaskMs: tasks.length ? Math.round(total / tasks.length) : null,
+            };
+          }),
+        };
       },
     },
 

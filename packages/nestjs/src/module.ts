@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { ModelConfigError, OperatorConflictError, TaskConflictError, type TaskStore, type EventBus, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
+import { ModelConfigError, OperatorConflictError, TaskConflictError, type TaskStore, type EventBus, type TelemetryTracer, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
 import {
   createDolfinhos,
   CredentialValidationError,
@@ -128,6 +128,8 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
    * processo. Com várias instâncias, `createPostgresEventBus({ client: pool })`.
    */
   bus?: EventBus;
+  /** Tracer do OpenTelemetry (`trace.getTracer('dolfinhos')`): spans das execuções e das ferramentas. */
+  tracer?: TelemetryTracer;
   /**
    * Roda a fila e o quadro neste processo. Padrão: sim, quando há `queue` ou `board`. Desligue nas
    * instâncias que só atendem HTTP se tiver um processo só para trabalhos.
@@ -281,6 +283,7 @@ export class DolfinhosService implements OnApplicationBootstrap, OnApplicationSh
       ...(options.jobs ? { jobs: options.jobs } : {}),
       ...(options.board ? { board: options.board } : {}),
       ...(options.bus ? { bus: options.bus } : {}),
+      ...(options.tracer ? { tracer: options.tracer } : {}),
       ...(options.episodes ? { episodes: options.episodes } : {}),
       ...(options.operators ? { operators: options.operators } : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
@@ -701,6 +704,26 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
     }
 
     /** Cria (sem `version`) ou edita (com a `version` lida). Ativar uma proposta é editar o `status`. */
+    /** Painel dos operadores no período. Padrão: os últimos 30 dias. */
+    @Get('operators/stats')
+    async operatorsStats(@Req() req: any, @Res() res: unknown, @Query('from') from?: string, @Query('to') to?: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      const query = usageQuerySchema.safeParse({ from, to });
+      if (!query.success) return json(res, 400, { error: { code: 'bad_request', message: 'Use from e to como datas ISO.' } });
+      const now = Date.now();
+      json(
+        res,
+        200,
+        await this.service.client.operators.stats({
+          tenantId: this.service.client.tenantOf(ctx),
+          from: query.data.from ?? new Date(now - 30 * 86_400_000).toISOString(),
+          to: query.data.to ?? new Date(now + 60_000).toISOString(),
+        }),
+      );
+    }
+
     @Post('operators')
     async operatorsSave(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
       const ctx = await this.service.contextFromRequest(req);

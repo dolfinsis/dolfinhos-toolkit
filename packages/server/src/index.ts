@@ -11,6 +11,7 @@ export type {
   HandleArgs,
   HandleResult,
   HistoryResult,
+  OperatorStats,
   RunFinishedInfo,
   EpisodeTarget,
   RunSource,

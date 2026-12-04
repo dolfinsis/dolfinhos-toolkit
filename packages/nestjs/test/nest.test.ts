@@ -257,6 +257,11 @@ describe('administração', () => {
     expect((await post('/dolfinhos/operators', { name: '' })).status).toBe(400);
     expect((await post('/dolfinhos/operators', { id: 'cobranca', version: 1, name: 'Cobrança', role: 'Financeiro', status: 'active' })).json).toMatchObject({ status: 'active', version: 2 });
     expect((await post('/dolfinhos/operators', { id: 'cobranca', version: 1, name: 'x', role: 'y' })).status).toBe(409);
+
+    expect((await fetch(base + '/dolfinhos/operators/stats', { headers: { authorization: 'Bearer bia:AGENT' } })).status).toBe(403);
+    expect((await fetch(base + '/dolfinhos/operators/stats?from=ontem', { headers: { authorization: 'Bearer ana:ADMIN' } })).status).toBe(400);
+    const stats = await (await fetch(base + '/dolfinhos/operators/stats', { headers: { authorization: 'Bearer ana:ADMIN' } })).json();
+    expect(stats.operators.find((o: { operatorId: string }) => o.operatorId === 'cobranca')).toMatchObject({ actions: 0, tasksDone: 0, avgTaskMs: null, usage: { cost: 0 } });
   });
 
   it('base de conhecimento só para quem administra; cada pessoa vê e apaga a própria memória', async () => {
