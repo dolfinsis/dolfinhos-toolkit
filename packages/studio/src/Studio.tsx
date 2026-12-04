@@ -7,6 +7,7 @@ import { ModelSettings } from './Keys.js';
 import { KnowledgeBase } from './Knowledge.js';
 import { MemoryBrowser } from './Memory.js';
 import { OperatorsTeam } from './Operators.js';
+import { SchedulesEditor } from './Schedules.js';
 import { TeamMemory } from './TeamMemory.js';
 import { Tabs } from './ui.js';
 import { UsageReport } from './Usage.js';
@@ -58,7 +59,12 @@ export function DolfinhosStudio({ sections, section, defaultSection, onSectionCh
     approvals: () => <ApprovalsInbox onCount={onCount} />,
     operators: () => <OperatorsTeam />,
     behavior: () => <BehaviorSettings currency={currency ?? null} />,
-    automations: () => <AutomationsEditor />,
+    automations: () => (
+      <div className="dlf-stack">
+        <SchedulesEditor />
+        <AutomationsEditor />
+      </div>
+    ),
     knowledge: () => <KnowledgeBase />,
     memory: () => (
       <div className="dlf-stack">

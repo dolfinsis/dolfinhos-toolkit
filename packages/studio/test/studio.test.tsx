@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DolfinhosStudio, StudioProvider, type ApprovalItem, type MemoryItem, type Operator, type Settings } from '../src/index.js';
+import { describeCron, DolfinhosStudio, StudioProvider, type ApprovalItem, type MemoryItem, type Operator, type Settings } from '../src/index.js';
 
 afterEach(cleanup);
 
@@ -85,6 +85,7 @@ function fakeServer() {
       operators = [...operators.filter((o) => o.id !== saved.id), saved];
       return json(saved);
     }
+    if (path === '/schedules') return json((settings.schedules ?? []).map((x) => ({ id: x.id, nextRunAt: x.enabled === false ? null : '2026-12-07T11:00:00.000Z' })));
     if (path === '/memory-items' && method === 'GET') return json(memory);
     if (path === '/memory-items' && method === 'POST') {
       const saved = { ...memory.find((m) => m.id === body.id), ...body, id: body.id ?? `m${memory.length + 1}`, updatedAt: '2026-12-02T10:00:00.000Z', createdAt: '2026-12-02T10:00:00.000Z', createdBy: null };
@@ -284,9 +285,10 @@ describe('Dolfinhos Studio', () => {
     const server = fakeServer();
     renderStudio(server, { section: 'automations' });
     fireEvent.click(await screen.findByRole('button', { name: 'Nova automação' }));
-    fireEvent.change(screen.getByLabelText('Nome'), { target: { value: 'Boas-vindas ao negócio' } });
-    fireEvent.change(screen.getByLabelText('O que fazer'), { target: { value: 'Anote no negócio de onde veio o cliente.' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Criar automação' }));
+    const form = screen.getByRole('form', { name: 'Nova automação' });
+    fireEvent.change(within(form).getByLabelText('Nome'), { target: { value: 'Boas-vindas ao negócio' } });
+    fireEvent.change(within(form).getByLabelText('O que fazer'), { target: { value: 'Anote no negócio de onde veio o cliente.' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Criar automação' }));
     await waitFor(() => expect(server.settings().automations).toHaveLength(2));
     expect(server.settings().automations![1]).toEqual({
       id: 'boas-vindas-ao-negocio',
@@ -295,5 +297,33 @@ describe('Dolfinhos Studio', () => {
       enabled: true,
       description: 'Boas-vindas ao negócio',
     });
+  });
+
+  it('agenda: cria uma tarefa de dias úteis para um operador e mostra a próxima execução', async () => {
+    const server = fakeServer();
+    renderStudio(server, { section: 'automations' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Nova tarefa agendada' }));
+    const form = screen.getByRole('form', { name: 'Nova tarefa agendada' });
+    fireEvent.change(within(form).getByLabelText('Nome'), { target: { value: 'Chamados parados' } });
+    await screen.findByText('Agenda'); expect(within(form).queryAllByRole('option', { name: /Cobrança|Dolfinho/ })).toHaveLength(0); // proposto e chefe não fazem tarefa da agenda
+    fireEvent.change(within(form).getByLabelText('Horário'), { target: { value: '07:30' } });
+    fireEvent.change(within(form).getByLabelText('O que fazer'), { target: { value: 'Liste os chamados sem resposta há 48h.' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Criar agenda' }));
+    await waitFor(() => expect(server.settings().schedules).toEqual([{ id: 'chamados-parados', cron: '30 7 * * 1-5', instruction: 'Liste os chamados sem resposta há 48h.', enabled: true, description: 'Chamados parados' }]));
+    // As automações que já existiam continuam lá.
+    expect(server.settings().automations).toHaveLength(1);
+    expect(await screen.findByText(/Dias úteis às 7h30 · próxima:/)).toBeTruthy();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Editar' })[0]!);
+    const edit = screen.getByRole('form', { name: 'Editar tarefa agendada' });
+    expect((within(edit).getByLabelText('Horário') as HTMLInputElement).value).toBe('07:30');
+    fireEvent.change(within(edit).getByLabelText('Quando'), { target: { value: 'weekly' } });
+    fireEvent.change(within(edit).getByLabelText('Dia da semana'), { target: { value: '5' } });
+    fireEvent.click(within(edit).getByRole('button', { name: 'Salvar agenda' }));
+    await waitFor(() => expect(server.settings().schedules![0]!.cron).toBe('30 7 * * 5'));
+    expect(describeCron('0 9 * * 0')).toBe('Todo domingo às 9h');
+    expect(describeCron('0 */4 * * *')).toBe('A cada 4 horas');
+    expect(describeCron('0 18 10 * *')).toBe('Todo dia 10 do mês às 18h');
+    expect(describeCron('5 4 * 2 *')).toBe('Agenda personalizada (5 4 * 2 *)');
   });
 });

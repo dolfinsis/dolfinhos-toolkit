@@ -40,10 +40,22 @@ export interface Automation {
   description?: string;
 }
 
+/** Tarefa recorrente: no horário (cron de 5 campos, no fuso), o assistente ou um operador faz o que a instrução pede. */
+export interface Schedule {
+  id: string;
+  cron: string;
+  timeZone?: string;
+  instruction: string;
+  operator?: string;
+  enabled?: boolean;
+  description?: string;
+}
+
 export interface Settings {
   rules: Rule[];
   instructions?: string;
   automations?: Automation[];
+  schedules?: Schedule[];
   budget?: { monthly: number };
   updatedAt?: string;
   updatedBy?: string;
@@ -286,6 +298,8 @@ export function createStudioClient(options: StudioClientOptions = {}) {
     },
     capabilities: () => request<Capability[]>('GET', '/capabilities'),
     events: () => request<EventInfo[]>('GET', '/events'),
+    /** Próximo horário de cada agenda. */
+    schedules: () => request<Array<{ id: string; nextRunAt: string | null }>>('GET', '/schedules'),
     approvals: () => request<ApprovalItem[]>('GET', '/approvals'),
     decide: (item: ApprovalItem, approved: boolean, reason?: string) =>
       request<{ status: string; text: string }>('POST', `/approvals/${encodeURIComponent(item.sessionId)}`, {
