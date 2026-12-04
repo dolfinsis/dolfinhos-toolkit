@@ -3,6 +3,8 @@ import * as net from 'node:net';
 import * as tls from 'node:tls';
 import { defineTool, redactSecrets, type DolfinhosTool, type ServerContext } from '@dolfinhos/core';
 import { z } from 'zod';
+import { fetchUnread, type ImapOptions, type InboundEmail } from './imap.js';
+import type { ChatCapable } from './whatsapp.js';
 
 export interface SmtpOptions {
   host: string;
@@ -10,6 +12,8 @@ export interface SmtpOptions {
   port?: number;
   user?: string;
   pass?: string;
+  /** Token OAuth2 (Gmail, Microsoft 365): entra por XOAUTH2 no lugar da senha. */
+  accessToken?: string;
   /** Remetente: `"Atendimento <atendimento@empresa.com>"` ou só o endereço. */
   from: string;
   /** Exige criptografia (padrão: sim). Desligue só para um relay local de testes. */
@@ -161,7 +165,16 @@ export async function sendSmtp(options: SmtpOptions, message: EmailMessage): Pro
       ehlo = await expect([250], 'o EHLO');
     }
     if (requireTLS && !secure()) throw new Error('O servidor de e-mail não oferece conexão criptografada (STARTTLS).');
-    if (options.user) {
+    if (options.user && options.accessToken) {
+      send(`AUTH XOAUTH2 ${Buffer.from(`user=${options.user}\u0001auth=Bearer ${options.accessToken}\u0001\u0001`).toString('base64')}`);
+      const reply = await reader.next();
+      // Recusado: o servidor manda o motivo (334) e espera uma linha vazia para encerrar.
+      if (reply.code === 334) {
+        send('');
+        await reader.next();
+      }
+      if (reply.code !== 235) throw new Error('SMTP recusou o login com OAuth2: reconecte a conta.');
+    } else if (options.user) {
       const auth = ehlo.lines.join(' ').toUpperCase();
       if (auth.includes('PLAIN') || !auth.includes('LOGIN')) {
         send(`AUTH PLAIN ${Buffer.from(`\u0000${options.user}\u0000${options.pass ?? ''}`).toString('base64')}`);
@@ -235,4 +248,52 @@ export function emailTools<TCtx extends object = ServerContext>(options: EmailTo
       },
     }),
   ];
+}
+
+export interface EmailReplyOptions<TCtx> {
+  imap: ImapOptions;
+  smtp: SmtpOptions;
+  dolfinhos: ChatCapable<TCtx>;
+  /** Contexto do bot para a mensagem (empresa, ator de serviço, canal). */
+  ctx: (email: InboundEmail) => TCtx | Promise<TCtx>;
+  /** Pod que atende (ex.: `'bot'`). */
+  pod?: string;
+  /** Padrão: responde a tudo que tem texto, menos respostas automáticas (`noreply`, `mailer-daemon`). */
+  accept?: (email: InboundEmail) => boolean;
+  /** Padrão: 20 por rodada. */
+  limit?: number;
+}
+
+const AUTOMATIC = /(^|[.+_-])(no-?reply|mailer-daemon|postmaster|bounce)/i;
+
+/**
+ * Uma rodada da caixa de entrada: lê os e-mails não lidos, cada um vira uma
+ * conversa com o bot e a resposta sai no mesmo fio. Rode num agendamento
+ * (ex.: a cada minuto). As mensagens ficam marcadas como lidas; quando o bot
+ * pede aprovação, a resposta sai depois, pela caixa de aprovações.
+ */
+export async function replyToEmails<TCtx>(options: EmailReplyOptions<TCtx>) {
+  const accept = options.accept ?? ((e: InboundEmail) => !!e.text && !AUTOMATIC.test(e.from.address.split('@')[0] ?? ''));
+  const emails = await fetchUnread(options.imap, { limit: options.limit ?? 20, markSeen: true });
+  const results: Array<{ email: InboundEmail; status: string; replied: boolean }> = [];
+  for (const email of emails) {
+    if (!accept(email)) continue;
+    const result = await options.dolfinhos.chat({
+      ctx: await options.ctx(email),
+      message: `Assunto: ${email.subject}\n\n${email.text}`.slice(0, 7900),
+      sessionKey: `email:${email.from.address}:${email.messageId ?? email.uid}`,
+      ...(options.pod ? { pod: options.pod } : {}),
+      meta: { canal: 'email', email: email.from.address, ...(email.from.name ? { contato: email.from.name } : {}), assunto: email.subject },
+    });
+    const reply = result.status === 'completed' && result.text.trim();
+    if (reply)
+      await sendSmtp(options.smtp, {
+        to: [email.from.address],
+        subject: /^re:/i.test(email.subject) ? email.subject : `Re: ${email.subject}`,
+        text: reply,
+        ...(email.messageId ? { inReplyTo: email.messageId } : {}),
+      });
+    results.push({ email, status: result.status, replied: !!reply });
+  }
+  return results;
 }

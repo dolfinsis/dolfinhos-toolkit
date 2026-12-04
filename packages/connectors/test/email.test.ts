@@ -30,7 +30,13 @@ beforeAll(async () => {
         }
         if (line.startsWith('EHLO')) socket.write('250-falso\r\n250-AUTH PLAIN LOGIN\r\n250 SIZE 1000000\r\n');
         else if (line.startsWith('AUTH PLAIN')) socket.write(line.endsWith(Buffer.from('\0ana\0certa').toString('base64')) ? '235 ok\r\n' : '535 senha errada\r\n');
-        else if (line.startsWith('MAIL FROM')) socket.write('250 ok\r\n');
+        else if (line.startsWith('AUTH XOAUTH2')) {
+          if (Buffer.from(line.split(' ')[2]!, 'base64').toString().includes('auth=Bearer bom')) socket.write('235 ok\r\n');
+          else {
+            socket.write('334 eyJzdGF0dXMiOiI0MDEifQ==\r\n');
+            socket.once('data', () => socket.write('535 recusado\r\n'));
+          }
+        } else if (line.startsWith('MAIL FROM')) socket.write('250 ok\r\n');
         else if (line.startsWith('RCPT TO')) socket.write(line.includes('nao-existe') ? '550 sem caixa\r\n' : '250 ok\r\n');
         else if (line === 'DATA') {
           data = true;
@@ -64,6 +70,12 @@ describe('SMTP', () => {
     await expect(sendSmtp({ ...smtp(), requireTLS: true }, { to: ['a@ex.com'], subject: 'x', text: 'y' })).rejects.toThrow(/criptografada/);
     await expect(sendSmtp({ ...smtp(), pass: 'errada' }, { to: ['a@ex.com'], subject: 'x', text: 'y' })).rejects.toThrow(/login/);
     await expect(sendSmtp(smtp(), { to: ['nao-existe@ex.com'], subject: 'x', text: 'y' })).rejects.toThrow(/nao-existe/);
+  });
+
+  it('login com OAuth2 (XOAUTH2)', async () => {
+    const oauth = { ...smtp(), pass: undefined, accessToken: 'bom' };
+    expect((await sendSmtp(oauth, { to: ['a@ex.com'], subject: 'x', text: 'y' })).messageId).toMatch(/@empresa\.com\.br>$/);
+    await expect(sendSmtp({ ...oauth, accessToken: 'ruim' }, { to: ['a@ex.com'], subject: 'x', text: 'y' })).rejects.toThrow(/OAuth2/);
   });
 
   it('não deixa injetar cabeçalhos', () => {
