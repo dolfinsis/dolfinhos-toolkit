@@ -528,7 +528,17 @@
   white-space: nowrap;
 }
 
-.dlf-table tr:last-child td {
+/* Cabeçalho de linha (o nome na primeira coluna): lê como célula comum. */
+.dlf-table tbody th {
+  font-size: inherit;
+  font-weight: 500;
+  color: inherit;
+  background: none;
+  white-space: normal;
+}
+
+.dlf-table tr:last-child td,
+.dlf-table tr:last-child th {
   border-bottom: 0;
 }
 

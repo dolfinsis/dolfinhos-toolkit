@@ -1,8 +1,8 @@
 import { AVATAR_COLORS, HEAD_SHAPES, type AvatarSpec, type HeadShape } from '@dolfinhos/avatar';
 import { OperatorHead } from '@dolfinhos/avatar/react';
 import { useId, useMemo, useState } from 'react';
-import { useResource, useStudio, type Kind, type Operator, type OperatorDraft, type OperatorSelector, type OperatorStatus } from './api.js';
-import { Badge, Button, Field, formatDateTime, Loading, Notice, Section } from './ui.js';
+import { useResource, useStudio, type Kind, type Operator, type OperatorDraft, type OperatorSelector, type OperatorStats, type OperatorStatus } from './api.js';
+import { Badge, Button, Empty, Field, formatDateTime, formatMoney, formatNumber, Loading, Notice, Section } from './ui.js';
 
 const CHIEF = 'chefe';
 
@@ -262,7 +262,91 @@ export function OperatorsTeam() {
 
         {draft && <OperatorForm draft={draft} tags={tags} tagsLoading={capabilities.loading} saving={saving === 'form'} onChange={setDraft} onSave={save} onCancel={() => setDraft(null)} />}
       </Section>
+      <OperatorsPerformance />
     </div>
+  );
+}
+
+/** Minutos, horas ou dias, arredondado: "45 min", "3 h", "2 dias". */
+function formatDuration(ms: number, locale: string) {
+  const minutes = ms / 60_000;
+  const unit = (value: number, u: 'minute' | 'hour' | 'day') =>
+    new Intl.NumberFormat(locale, { style: 'unit', unit: u, unitDisplay: u === 'day' ? 'long' : 'short', maximumFractionDigits: 0 }).format(Math.max(1, Math.round(value)));
+  if (minutes < 60) return unit(minutes, 'minute');
+  if (minutes < 48 * 60) return unit(minutes / 60, 'hour');
+  return unit(minutes / 1440, 'day');
+}
+
+/** Desempenho de cada operador: o que fez, quanto foi aprovado ou recusado, erros, tarefas e custo. */
+function OperatorsPerformance() {
+  const { client, locale } = useStudio();
+  const ids = useId();
+  const [days, setDays] = useState(30);
+  const stats = useResource(() => {
+    const now = Date.now();
+    return client.operatorStats({ from: new Date(now - days * 86_400_000).toISOString(), to: new Date(now + 60_000).toISOString() });
+  }, [client, days]);
+  const data = stats.data;
+  const rows = (data?.operators ?? []).filter((o) => o.status !== 'proposed' && (o.status !== 'archived' || o.actions > 0 || o.usage.calls > 0));
+  const quiet = rows.every((o) => !o.actions && !o.usage.calls && !o.tasksDone);
+  const n = (v: number) => formatNumber(v, locale);
+  const rate = (o: OperatorStats) => {
+    const decided = o.approved + o.rejected;
+    return decided ? `${Math.round((o.approved / decided) * 100)}% de ${n(decided)}` : '—';
+  };
+
+  return (
+    <Section
+      title="Desempenho"
+      description="O que cada operador fez no período. Aprovação conta só as ações que pediram alguém; barradas são as que uma regra ou limite impediu."
+      actions={
+        <Field label="Período" htmlFor={`${ids}-periodo`}>
+          <select id={`${ids}-periodo`} className="dlf-select" value={days} onChange={(e) => setDays(Number(e.target.value))}>
+            <option value={7}>Últimos 7 dias</option>
+            <option value={30}>Últimos 30 dias</option>
+          </select>
+        </Field>
+      }
+    >
+      {stats.error && <Notice tone="error">{stats.error}</Notice>}
+      {stats.loading && !data && <Loading />}
+      {data && quiet && <Empty title="Nenhuma atividade no período">Quando os operadores trabalharem, as ações, tarefas e custos aparecem aqui.</Empty>}
+      {data && !quiet && (
+        <div className="dlf-table-wrap">
+          <table className="dlf-table">
+            <caption className="dlf-sr-only">Desempenho dos operadores nos últimos {days} dias</caption>
+            <thead>
+              <tr>
+                <th scope="col">Operador</th>
+                <th scope="col" className="dlf-num">Ações</th>
+                <th scope="col" className="dlf-num">Aprovação</th>
+                <th scope="col" className="dlf-num">Barradas</th>
+                <th scope="col" className="dlf-num">Erros</th>
+                <th scope="col" className="dlf-num">Tarefas concluídas</th>
+                <th scope="col" className="dlf-num">Tempo médio</th>
+                <th scope="col" className="dlf-num">{data.currency ? 'Custo' : 'Chamadas de IA'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((o) => (
+                <tr key={o.operatorId}>
+                  <th scope="row">
+                    {o.name} <span className="dlf-muted">· {o.role}</span>
+                  </th>
+                  <td className="dlf-num">{n(o.actions)}</td>
+                  <td className="dlf-num">{rate(o)}</td>
+                  <td className="dlf-num">{n(o.denied)}</td>
+                  <td className="dlf-num">{o.errors ? <Badge tone="danger">{n(o.errors)}</Badge> : '0'}</td>
+                  <td className="dlf-num">{n(o.tasksDone)}</td>
+                  <td className="dlf-num">{o.avgTaskMs === null ? '—' : formatDuration(o.avgTaskMs, locale)}</td>
+                  <td className="dlf-num">{data.currency ? formatMoney(o.usage.cost, data.currency, locale) : n(o.usage.calls)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Section>
   );
 }
 

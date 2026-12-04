@@ -200,6 +200,23 @@ export interface UsageSummary {
   budget: { monthly: number } | null;
 }
 
+/** Números de um operador no período (`GET /operators/stats`). */
+export interface OperatorStats {
+  operatorId: string;
+  name: string;
+  role: string;
+  status: OperatorStatus;
+  actions: number;
+  auto: number;
+  approved: number;
+  rejected: number;
+  denied: number;
+  errors: number;
+  usage: Omit<UsageTotals, 'runs'>;
+  tasksDone: number;
+  avgTaskMs: number | null;
+}
+
 export type Audience = 'all' | 'internal';
 
 export interface KnowledgeDoc {
@@ -407,6 +424,7 @@ export function createStudioClient(options: StudioClientOptions = {}) {
     operators: () => request<Operator[]>('GET', '/operators'),
     /** Cria (sem `version`) ou edita (com a `version` lida). */
     saveOperator: (operator: OperatorDraft) => request<Operator>('POST', '/operators', operator),
+    operatorStats: (params: { from?: string; to?: string } = {}) => request<{ currency: string | null; operators: OperatorStats[] }>('GET', `/operators/stats${q(params)}`),
     knowledge: () => request<KnowledgeDoc[]>('GET', '/knowledge'),
     saveKnowledge: (doc: Partial<Pick<KnowledgeDoc, 'id'>> & Pick<KnowledgeDoc, 'title' | 'content' | 'audience'> & { tags?: string[] }) =>
       request<KnowledgeDoc>('POST', '/knowledge', doc),
