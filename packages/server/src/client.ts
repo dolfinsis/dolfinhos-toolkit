@@ -35,6 +35,8 @@ import {
   type KnowledgeStore,
   type MemoryItem,
   type MemoryItemStore,
+  type BusMessage,
+  type EventBus,
   type BoardTask,
   type TaskInput,
   type TaskPatch,
@@ -65,6 +67,7 @@ import {
   type SettingsStore,
   type TenantSettings,
   memoryItemInputSchema,
+  createInMemoryEventBus,
   MAX_TASK_RUNS,
   taskInputSchema,
   taskView,
@@ -207,6 +210,12 @@ export interface DolfinhosConfig<TCtx extends object = ServerContext> {
    * adiada. Dê `boardTools` ao chefe e aos operadores para eles atualizarem.
    */
   board?: TaskStore;
+  /**
+   * Avisos entre instâncias ("aprovações mudaram", "quadro mudou") para as
+   * telas recarregarem sozinhas (`watch`). Padrão: só este processo. Com
+   * várias instâncias, use `createPostgresEventBus`.
+   */
+  bus?: EventBus;
   /** Operadores de cada empresa (nome, rosto, função e restrições). Passe o mesmo ao `createOrchestrator`. */
   operators?: OperatorStore;
   /**
@@ -455,6 +464,12 @@ export interface Dolfinhos<TCtx extends object = ServerContext> {
      */
     save(tenantId: string | null, value: unknown, by?: Actor): Promise<BoardTask>;
   };
+  /**
+   * Fluxo SSE com os avisos da empresa (`approvals.changed`, `board.changed`),
+   * de qualquer instância, com um comentário a cada 25 s para manter a conexão.
+   * Os avisos só trazem ids: a tela busca o resto pelas rotas de sempre.
+   */
+  watch(tenantId: string | null, signal?: AbortSignal): HandleResult;
   /** Roda uma leva de trabalhos vencidos da fila e do quadro. Devolve quantos pegou. */
   runJobs(args?: { worker?: string; limit?: number }): Promise<number>;
   /** Fica rodando a fila até `stop()` (que espera a leva em andamento terminar). */
@@ -738,6 +753,11 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     }
   }
 
+  const bus = config.bus ?? createInMemoryEventBus();
+  const notify = (type: string, tenantId: string | null, data?: BusMessage['data']) =>
+    void bus.publish({ type, tenantId, ...(data ? { data } : {}) }).catch(report);
+  const BOARD_WRITES = new Set(['quadro_criar', 'quadro_atualizar']);
+
   function report(error: unknown) {
     try {
       config.onError?.(error);
@@ -857,7 +877,8 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
   /** Uma rodada de um operador numa tarefa do quadro. */
   async function runBoardTask(task: BoardTask) {
     const store = config.board!;
-    const system = (text: string, status: TaskStatus = 'waiting') => store.update(task.tenantId, task.id, { status, lockedUntil: null, note: { by: 'sistema', text } });
+    const system = (text: string, status: TaskStatus = 'waiting') =>
+      store.update(task.tenantId, task.id, { status, lockedUntil: null, note: { by: 'sistema', text } }).then(() => notify('board.changed', task.tenantId, { task: task.id }));
     if (task.runs > MAX_TASK_RUNS) return system(`O operador já trabalhou ${MAX_TASK_RUNS} vezes nesta tarefa sem fechar. Precisa de uma pessoa.`);
     const children = await store.list({ tenantId: task.tenantId, parentId: task.id });
     const operator = task.assignee!.id;
@@ -882,6 +903,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     const { queue, board } = config;
     if (!queue && !board) throw new Error('Dolfinhos: configure `queue` ou `board` para rodar trabalhos.');
     const tasks = board ? await board.claim({ limit }) : [];
+    for (const tenantId of new Set(tasks.map((t) => t.tenantId))) notify('board.changed', tenantId);
     const jobs = queue ? await queue.claim({ worker, limit }) : [];
     await Promise.all(
       tasks.map((task) =>
@@ -936,6 +958,8 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       ctx,
     };
     await recordEpisode(prepared, info).catch(report);
+    if (result.status === 'awaiting_approval' || source === 'approve') notify('approvals.changed', state.tenantId);
+    if (result.events.some((e) => e.type === 'tool.calling' && BOARD_WRITES.has(e.toolName))) notify('board.changed', state.tenantId);
     if (!config.onRunFinished) return;
     try {
       await config.onRunFinished(info);
@@ -1120,6 +1144,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       if (!(error instanceof SessionConflictError)) throw error;
       return { sessionId: state.id, status: 'failed', text: '', pendingApproval: null, error: { code: 'approval_not_found', message: 'Esta aprovação já foi decidida ou não existe mais.' }, events: [] };
     }
+    notify('approvals.changed', state.tenantId);
     const p = podOf(state);
     const tool = [...p.catalog, ...[...p.agents.values()].flatMap((a) => a.tools ?? [])].find((t) => t.name === pending.call.toolName);
     if (config.audit && tool) {
@@ -1513,7 +1538,9 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
             ...(data.status ? {} : { status: 'open' }),
             createdBy: by ? { type: by.type, id: by.id, ...(by.name ? { name: by.name } : {}) } : null,
           } as TaskInput);
-          return note ? store.update(tenantId, created.id, { note: { by: noteBy, text: note } }) : created;
+          const saved = note ? await store.update(tenantId, created.id, { note: { by: noteBy, text: note } }) : created;
+          notify('board.changed', tenantId, { task: created.id });
+          return saved;
         }
         const current = await store.get(tenantId, id);
         if (!current) throw new SettingsValidationError('Esta tarefa não existe mais.');
@@ -1521,7 +1548,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         const { parentId: _p, ...patch } = data;
         // Mudar situação ou responsável solta a tarefa para o worker pegar de novo, se for de operador.
         const release = patch.status !== undefined || patch.assignee !== undefined;
-        return store.update(
+        const saved = await store.update(
           tenantId,
           id,
           {
@@ -1531,6 +1558,8 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
           },
           version,
         );
+        notify('board.changed', tenantId, { task: id });
+        return saved;
       },
     },
 
@@ -1773,6 +1802,43 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     },
 
     runJobs,
+
+    watch(tenantId, signal) {
+      const encoder = new TextEncoder();
+      let stop = () => {};
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const write = (text: string) => {
+            try {
+              controller.enqueue(encoder.encode(text));
+            } catch {
+              stop();
+            }
+          };
+          const unsubscribe = bus.subscribe((m) => {
+            if (m.tenantId === tenantId) write(`event: ${m.type}\ndata: ${JSON.stringify(m.data ?? {})}\n\n`);
+          });
+          const ping = setInterval(() => write(': ping\n\n'), 25_000);
+          stop = () => {
+            unsubscribe();
+            clearInterval(ping);
+          };
+          signal?.addEventListener('abort', () => {
+            stop();
+            try {
+              controller.close();
+            } catch {
+              // já fechado
+            }
+          });
+          write(': ok\n\n');
+        },
+        cancel() {
+          stop();
+        },
+      });
+      return { ok: true, status: 200, stream };
+    },
 
     startWorker({ worker, limit, pollMs = 2000 } = {}) {
       let stopped = false;

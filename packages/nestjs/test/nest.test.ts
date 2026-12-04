@@ -305,6 +305,18 @@ describe('administração', () => {
     expect((await del(`/dolfinhos/memory-items/${pref.json.id}`, 'bia:AGENT')).status).toBe(200);
     expect((await del(`/dolfinhos/memory-items/${pref.json.id}`)).status).toBe(404);
 
+    // Aviso ao vivo: a tela aberta fica sabendo que o quadro mudou, sem conteúdo.
+    const live = new AbortController();
+    const stream = await fetch(base + '/dolfinhos/stream', { headers: { authorization: 'Bearer bia:AGENT' }, signal: live.signal });
+    expect(stream.headers.get('content-type')).toContain('text/event-stream');
+    const liveReader = stream.body!.getReader();
+    expect(new TextDecoder().decode((await liveReader.read()).value)).toBe(': ok\n\n');
+    const liveTask = await post('/dolfinhos/board', { title: 'Aviso ao vivo' });
+    expect(new TextDecoder().decode((await liveReader.read()).value)).toBe(`event: board.changed\ndata: {"task":"${liveTask.json.id}"}\n\n`);
+    live.abort();
+    await post('/dolfinhos/board', { id: liveTask.json.id, version: liveTask.json.version, status: 'cancelled' });
+    expect((await fetch(base + '/dolfinhos/stream')).status).toBe(401);
+
     // Quadro: qualquer pessoa da equipe cria tarefas para pessoas e mexe nas dela; passar para operador é de quem administra.
     expect((await post('/dolfinhos/board', { title: 'Conferir caixa', assignee: { type: 'operator', id: 'financeiro' } }, 'bia:AGENT')).status).toBe(403);
     const myTask = await post('/dolfinhos/board', { title: 'Ligar para o fornecedor', assignee: { type: 'user', id: 'bia' } }, 'bia:AGENT');
@@ -315,7 +327,7 @@ describe('administração', () => {
     expect(closed.json).toMatchObject({ status: 'done', notes: [{ by: 'bia', text: 'Combinado para sexta' }] });
     expect((await post('/dolfinhos/board', { id: myTask.json.id, version: myTask.json.version, status: 'open' }, 'bia:AGENT')).status).toBe(409);
     expect((await (await get('/dolfinhos/board?mine=1', 'bia:AGENT')).json())).toEqual([]);
-    expect((await (await get('/dolfinhos/board?status=all', 'bia:AGENT')).json()).map((t: { title: string }) => t.title).sort()).toEqual(['Ligar para o fornecedor', 'Revisar contrato']);
+    expect((await (await get('/dolfinhos/board?status=all', 'bia:AGENT')).json()).map((t: { title: string }) => t.title).sort()).toEqual(['Aviso ao vivo', 'Ligar para o fornecedor', 'Revisar contrato']);
 
     const put = (path: string, body: unknown, user = 'ana:ADMIN') => fetch(base + path, { method: 'PUT', headers: { authorization: `Bearer ${user}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     expect((await get('/dolfinhos/credentials', 'bia:AGENT')).status).toBe(403);

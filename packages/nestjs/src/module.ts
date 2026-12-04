@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { ModelConfigError, OperatorConflictError, TaskConflictError, type TaskStore, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
+import { ModelConfigError, OperatorConflictError, TaskConflictError, type TaskStore, type EventBus, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
 import {
   createDolfinhos,
   CredentialValidationError,
@@ -123,6 +123,11 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
    * tarefas para pessoas e mexem nas que são deles.
    */
   board?: TaskStore;
+  /**
+   * Avisos para as telas abertas (rota `/dolfinhos/stream`). Padrão: só este
+   * processo. Com várias instâncias, `createPostgresEventBus({ client: pool })`.
+   */
+  bus?: EventBus;
   /**
    * Roda a fila e o quadro neste processo. Padrão: sim, quando há `queue` ou `board`. Desligue nas
    * instâncias que só atendem HTTP se tiver um processo só para trabalhos.
@@ -275,6 +280,7 @@ export class DolfinhosService implements OnApplicationBootstrap, OnApplicationSh
       ...(options.queue ? { queue: options.queue } : {}),
       ...(options.jobs ? { jobs: options.jobs } : {}),
       ...(options.board ? { board: options.board } : {}),
+      ...(options.bus ? { bus: options.bus } : {}),
       ...(options.episodes ? { episodes: options.episodes } : {}),
       ...(options.operators ? { operators: options.operators } : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
@@ -464,6 +470,14 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       const ctx = await this.service.contextFromRequest(req);
       if (!ctx) return json(res, 401, UNAUTHORIZED);
       await sendNodeResponse(nodeResponse(res), await this.service.client.handle({ body, ctx }));
+    }
+
+    /** Avisos da empresa em SSE ("aprovações mudaram", "quadro mudou"), de qualquer instância. */
+    @Get('stream')
+    async stream(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      await sendNodeResponse(nodeResponse(res), this.service.client.watch(this.service.client.tenantOf(ctx)));
     }
 
     /** Histórico de uma sessão, para restaurar o painel. */

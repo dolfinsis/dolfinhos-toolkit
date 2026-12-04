@@ -74,4 +74,20 @@ describe('quadro no servidor', () => {
     await expect(dolfinhos.board.save('t1', { title: 'Órfã', parentId: 'nao-existe' }, ana)).rejects.toThrow(/missão/);
     expect(await dolfinhos.board.list('t2')).toHaveLength(0);
   });
+  it('watch avisa a tela da própria empresa quando o quadro muda, sem conteúdo', async () => {
+    const { dolfinhos } = setup();
+    const abort = new AbortController();
+    const watched = dolfinhos.watch('t1', abort.signal);
+    if (!watched.ok) throw new Error('sem fluxo');
+    const reader = watched.stream.getReader();
+    const decoder = new TextDecoder();
+    const read = async () => decoder.decode((await reader.read()).value);
+    expect(await read()).toBe(': ok\n\n');
+    await dolfinhos.board.save('t2', { title: 'De outra empresa' }, ana);
+    const task = await dolfinhos.board.save('t1', { title: 'Separar pedidos' }, ana);
+    const text = await read();
+    expect(text).toBe(`event: board.changed\ndata: {"task":"${task.id}"}\n\n`);
+    abort.abort();
+    expect((await reader.read()).done).toBe(true);
+  });
 });
