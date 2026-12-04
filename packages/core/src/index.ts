@@ -70,3 +70,5 @@ export { createInMemoryReportStore, MAX_REPORT_ARTIFACTS, reportFromEvents, repo
 export type { ReportStore, ScheduledReport } from './report.js';
 export { caseFromMessages, recordEval, replayEval, runEval } from './eval.js';
 export type { EvalCase, EvalDifference, EvalExpectation, EvalOutcome, EvalRecordedResult, EvalReport, EvalRunOptions, EvalStep, EvalToolCall } from './eval.js';
+export { CATALOG_HISTORY, catalogEntries, createInMemoryCatalogStore, diffCatalog, isEmptyDiff, operatorCatalogIssues, syncCatalog } from './catalog.js';
+export type { CatalogChanged, CatalogDiff, CatalogSnapshotEntry, CatalogState, CatalogStore, OperatorCatalogIssue } from './catalog.js';
