@@ -26,6 +26,11 @@ import {
   type TenantModelConfig,
   type CredentialInfo,
   type CredentialStore,
+  connectorKey,
+  readConnector,
+  type ConnectorDefinition,
+  type ConnectorField,
+  type ConnectorValues,
   type Fact,
   type FactStore,
   type FactSubject,
@@ -269,6 +274,12 @@ export interface DolfinhosConfig<TCtx extends object = ServerContext> {
   };
   /** Provedores e modelos por empresa (`createModelRouter`): rotas `/dolfinhos/models` e a tela de modelos. */
   models?: ModelRouter;
+  /**
+   * Conectores que a empresa liga no Studio (rotas `/dolfinhos/connectors`).
+   * Os dados vão para o cofre de `credentials`. Passe as ações ao
+   * `createOrchestrator` com `connectorTools(connectors, credentials.store)`.
+   */
+  connectors?: ConnectorDefinition<any>[];
   /** Também auditar consultas (padrão: só o que muda dados ou fala com alguém). */
   auditReads?: boolean;
   /**
@@ -448,6 +459,17 @@ export interface Dolfinhos<TCtx extends object = ServerContext> {
     remove(tenantId: string | null, name: string, actor?: Actor): Promise<void>;
     get(tenantId: string | null, name: string): Promise<string | null>;
   };
+  /** Conectores (WhatsApp, e-mail, busca…) que a empresa escolhe, testa e liga. Segredos só pelo final. */
+  connectors: {
+    list(tenantId: string | null): Promise<ConnectorView[]>;
+    /** Testa sem gravar. Segredo em branco usa o que já está salvo. */
+    test(tenantId: string | null, id: string, values: unknown): Promise<{ ok: true } | { ok: false; message: string }>;
+    /** Testa e grava ligado. Lança `ConnectorValidationError` com a mensagem para a pessoa. */
+    save(tenantId: string | null, id: string, values: unknown, actor?: Actor): Promise<ConnectorView>;
+    /** Liga ou desliga sem apagar os dados. */
+    setEnabled(tenantId: string | null, id: string, enabled: boolean, actor?: Actor): Promise<ConnectorView>;
+    remove(tenantId: string | null, id: string, actor?: Actor): Promise<void>;
+  };
   /** Provedor e modelos que a empresa usa (com `models` configurado). */
   models: {
     describe(tenantId: string | null): Promise<{
@@ -567,6 +589,29 @@ export class CredentialValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'CredentialValidationError';
+  }
+}
+
+/** Um conector como a tela vê: campos, situação e os valores (segredos só pelo final). */
+export interface ConnectorView {
+  id: string;
+  label: string;
+  description: string;
+  helpUrl?: string;
+  fields: ConnectorField[];
+  /** `off`: nunca configurado; `on`: ligado; `paused`: configurado e desligado. */
+  status: 'off' | 'on' | 'paused';
+  /** Valores salvos; segredos aparecem como `••••1234`. */
+  values: Record<string, string>;
+  /** Ações que o conector dá aos operadores. */
+  actions: Array<{ name: string; title: string }>;
+  updatedAt?: string;
+}
+
+export class ConnectorValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConnectorValidationError';
   }
 }
 
@@ -710,6 +755,9 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
   }
   if (pod && !memory) {
     throw new Error('Dolfinhos: configure `memory` para usar `pod`.');
+  }
+  if (config.connectors?.length && !config.credentials) {
+    throw new Error('Dolfinhos: `connectors` guarda os dados no cofre: configure `credentials` também.');
   }
   const requireRuntime = () => {
     if (!pod || !memory) {
@@ -1387,6 +1435,56 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     return true;
   }
 
+  function connectorDefinition(id: string) {
+    const definition = config.connectors?.find((d) => d.id === id);
+    if (!definition) throw new ConnectorValidationError(`Conector desconhecido: "${id}".`);
+    return definition;
+  }
+
+  const connectorActions = new Map<string, Array<{ name: string; title: string }>>();
+  function connectorView(definition: ConnectorDefinition<any>, setup: { enabled: boolean; values: ConnectorValues } | null): ConnectorView {
+    if (!connectorActions.has(definition.id)) {
+      connectorActions.set(
+        definition.id,
+        definition.tools(async () => ({})).map((t) => ({ name: t.name, title: t.title ?? t.name })),
+      );
+    }
+    const values: Record<string, string> = {};
+    for (const field of definition.fields) {
+      const value = setup?.values[field.name];
+      if (value) values[field.name] = field.secret ? `••••${value.slice(-4)}` : value;
+    }
+    return {
+      id: definition.id,
+      label: definition.label,
+      description: definition.description,
+      ...(definition.helpUrl ? { helpUrl: definition.helpUrl } : {}),
+      fields: definition.fields,
+      status: !setup ? 'off' : setup.enabled ? 'on' : 'paused',
+      values,
+      actions: connectorActions.get(definition.id)!,
+    };
+  }
+
+  /** Confere os campos; segredo em branco reaproveita o salvo. */
+  async function connectorValues(tenantId: string | null, definition: ConnectorDefinition<any>, input: unknown): Promise<ConnectorValues> {
+    const raw = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+    const saved = (await readConnector(config.credentials!.store, tenantId, definition.id))?.values ?? {};
+    const out: ConnectorValues = {};
+    for (const field of definition.fields) {
+      const typed = Object.hasOwn(raw, field.name) && typeof raw[field.name] === 'string' ? (raw[field.name] as string).trim() : '';
+      const value = typed || (field.secret ? (saved[field.name] ?? '') : '');
+      if (value.length > 2000 || /[\u0000-\u001f\u007f]/.test(value)) throw new ConnectorValidationError(`O campo "${field.label}" tem caracteres que não são aceitos.`);
+      if (!value) {
+        if (!field.optional) throw new ConnectorValidationError(`Preencha "${field.label}".`);
+        continue;
+      }
+      if (field.options && !field.options.some((o) => o.value === value)) throw new ConnectorValidationError(`Escolha uma opção em "${field.label}".`);
+      out[field.name] = value;
+    }
+    return out;
+  }
+
   /** Troca de chave vai para a auditoria: quem, quando e o final dela, nunca o valor. */
   async function auditCredential(tenantId: string | null, actor: Actor | undefined, name: string, kind: 'update' | 'delete', input: Record<string, string>) {
     if (!config.audit) return;
@@ -1401,7 +1499,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         runId: crypto.randomUUID(),
         agentId: 'configuracoes',
         toolCallId: crypto.randomUUID(),
-        capability: name === 'modelos' ? 'modelos_de_ia' : `chave_de_api_${name}`,
+        capability: name === 'modelos' ? 'modelos_de_ia' : name.startsWith('conector:') ? `conector_${name.slice(9)}` : `chave_de_api_${name}`,
         kind,
         risk: 'high',
         input,
@@ -1860,6 +1958,52 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       },
       async get(tenantId, name) {
         return config.credentials ? config.credentials.store.get(tenantId, name) : null;
+      },
+    },
+
+    connectors: {
+      async list(tenantId) {
+        if (!config.connectors?.length) return [];
+        const updated = new Map((await config.credentials!.store.list(tenantId)).map((c) => [c.name, c.updatedAt]));
+        return Promise.all(
+          config.connectors.map(async (d) => {
+            const view = connectorView(d, await readConnector(config.credentials!.store, tenantId, d.id));
+            const at = updated.get(connectorKey(d.id));
+            return at ? { ...view, updatedAt: at } : view;
+          }),
+        );
+      },
+      async test(tenantId, id, values) {
+        const definition = connectorDefinition(id);
+        const merged = await connectorValues(tenantId, definition, values);
+        if (!takeAttempt(tenantId, config.credentials!.maxAttempts ?? 10)) throw new ConnectorValidationError('Muitos testes em pouco tempo. Espere alguns minutos e tente de novo.');
+        const checked = await definition.test(merged);
+        return checked === true ? { ok: true as const } : { ok: false as const, message: checked };
+      },
+      async save(tenantId, id, values, actor) {
+        const definition = connectorDefinition(id);
+        const merged = await connectorValues(tenantId, definition, values);
+        if (!takeAttempt(tenantId, config.credentials!.maxAttempts ?? 10)) throw new ConnectorValidationError('Muitos testes em pouco tempo. Espere alguns minutos e tente de novo.');
+        const checked = await definition.test(merged);
+        if (checked !== true) throw new ConnectorValidationError(checked);
+        const setup = { enabled: true, values: merged };
+        await config.credentials!.store.set(tenantId, connectorKey(id), JSON.stringify(setup), actor?.id);
+        await auditCredential(tenantId, actor, connectorKey(id), 'update', { conector: id, situacao: 'ligado' });
+        return connectorView(definition, setup);
+      },
+      async setEnabled(tenantId, id, enabled, actor) {
+        const definition = connectorDefinition(id);
+        const saved = await readConnector(config.credentials!.store, tenantId, id);
+        if (!saved) throw new ConnectorValidationError('Configure o conector antes de ligar.');
+        const setup = { ...saved, enabled };
+        await config.credentials!.store.set(tenantId, connectorKey(id), JSON.stringify(setup), actor?.id);
+        await auditCredential(tenantId, actor, connectorKey(id), 'update', { conector: id, situacao: enabled ? 'ligado' : 'desligado' });
+        return connectorView(definition, setup);
+      },
+      async remove(tenantId, id, actor) {
+        connectorDefinition(id);
+        await config.credentials!.store.remove(tenantId, connectorKey(id));
+        await auditCredential(tenantId, actor, connectorKey(id), 'delete', { conector: id });
       },
     },
 
