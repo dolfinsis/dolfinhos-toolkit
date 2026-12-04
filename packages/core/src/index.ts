@@ -59,3 +59,6 @@ export { createModelRouter, MissingModelError, ModelConfigError } from './models
 export type { ActiveModels, ModelProviderDef, ModelRouter, ModelRouterConfig } from './models.js';
 export { boardTools, createInMemoryTaskStore, MAX_TASK_NOTES, MAX_TASK_RUNS, TaskConflictError, taskInputSchema, taskView } from './board.js';
 export type { BoardTask, TaskAssignee, TaskFormInput, TaskInput, TaskNote, TaskPatch, TaskStatus, TaskStore } from './board.js';
+export { createInMemoryEventBus } from './bus.js';
+export type { BusMessage, EventBus } from './bus.js';
+export type { OperatorLimits } from './operators.js';
