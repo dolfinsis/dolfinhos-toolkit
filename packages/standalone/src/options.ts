@@ -1,5 +1,5 @@
-import { boardTools, createModelRouter, createOrchestrator, knowledgeTool, memoryPrompt, processMemoryPrompt, processMemoryTools, rememberTool, type FactSubjects, type MemoryScopes, type ModelProviderDef } from '@dolfinhos/core';
-import { openApiTools } from '@dolfinhos/connectors';
+import { boardTools, connectorTools, createModelRouter, createOrchestrator, knowledgeTool, memoryPrompt, processMemoryPrompt, processMemoryTools, rememberTool, type FactSubjects, type MemoryScopes, type ModelProviderDef } from '@dolfinhos/core';
+import { builtinConnectors, openApiTools } from '@dolfinhos/connectors';
 import {
   createPostgresAdapter,
   createPostgresAuditStore,
@@ -63,6 +63,9 @@ export function standaloneOptions(config: StandaloneConfig, deps: StandaloneDeps
   const operators = createPostgresOperatorStore({ client: pool });
   const credentials = config.ai.secret ? createPostgresCredentialStore({ client: pool, encryptionKey: config.ai.secret }) : null;
 
+  // Conectores que cada empresa liga no Studio (precisam do cofre: DOLFINHOS_SECRET).
+  const connectors = credentials ? builtinConnectors<Ctx>({ fetch: doFetch }) : [];
+
   const providers: Record<string, ModelProviderDef> = { deepseek: deepseekProvider(), anthropic: anthropicProvider(), openai: openaiProvider() };
   const platform = config.ai.platform;
   const models = createModelRouter({
@@ -119,6 +122,7 @@ export function standaloneOptions(config: StandaloneConfig, deps: StandaloneDeps
           rememberTool({ store: facts, subjects }),
           ...processMemoryTools({ store: memoryItems, scopes }),
           ...boardTools({ store: board }),
+          ...(credentials ? connectorTools(connectors, credentials) : []),
         ],
         orchestratorCapabilities: [{ kinds: ['read'] }, { names: ['lembrar'] }],
         model,
@@ -147,6 +151,6 @@ export function standaloneOptions(config: StandaloneConfig, deps: StandaloneDeps
     reports: createPostgresReportStore({ client: pool }),
     catalog: createPostgresCatalogStore({ client: pool }),
     models,
-    ...(credentials ? { credentials: { store: credentials } } : {}),
+    ...(credentials ? { credentials: { store: credentials }, connectors } : {}),
   };
 }

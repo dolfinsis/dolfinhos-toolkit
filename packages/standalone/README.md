@@ -42,7 +42,7 @@ Sem Docker: `npm i @dolfinhos/standalone` e `npx dolfinhos-server`, com as vari�
 | `APP_PUBLIC_URL` | Endereço da aplicação para o botão "Voltar" do Studio. |
 | `STUDIO_ENABLED` | `false` desliga a página `/studio`. Padrão: ligada. |
 | `AI_PROVIDER`, `AI_API_KEY`, `AI_MODEL` | Chave da plataforma (`deepseek`, `anthropic` ou `openai`). |
-| `DOLFINHOS_SECRET` | Criptografa as chaves que cada empresa cadastra no Studio (32+ caracteres). |
+| `DOLFINHOS_SECRET` | Criptografa as chaves e os conectores que cada empresa cadastra no Studio (32+ caracteres). Sem ele, a aba Conectores fica vazia. |
 
 Falta algo obrigatório ou há combinação inválida: o servidor não sobe e lista tudo o que falta de uma vez.
 
