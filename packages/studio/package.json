@@ -54,6 +54,7 @@
   },
   "devDependencies": {
     "@dolfinhos/avatar": "workspace:^",
+    "@dolfinhos/react": "workspace:^",
     "@testing-library/react": "^16.3.3",
     "@types/react": "^19.3.3",
     "jsdom": "^31.0.1",

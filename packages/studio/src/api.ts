@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { AvatarSpec } from '@dolfinhos/avatar';
+import type { Artifact } from '@dolfinhos/react';
 
 // Tipos do que as rotas `/dolfinhos/*` devolvem. Ficam aqui (e não importados do
 // core) para o frontend não precisar instalar o core nem o AI SDK.
@@ -49,6 +50,21 @@ export interface Schedule {
   operator?: string;
   enabled?: boolean;
   description?: string;
+  /** Guarda o resultado na aba Relatórios. */
+  report?: boolean;
+}
+
+/** Resultado guardado de uma tarefa da agenda marcada como relatório. */
+export interface ScheduledReport {
+  id: string;
+  scheduleId: string;
+  title: string;
+  at: string;
+  status: 'completed' | 'awaiting_approval' | 'failed';
+  text: string;
+  artifacts: Artifact[];
+  sessionId: string;
+  error?: string;
 }
 
 export interface Settings {
@@ -424,7 +440,8 @@ export function createStudioClient(options: StudioClientOptions = {}) {
     operators: () => request<Operator[]>('GET', '/operators'),
     /** Cria (sem `version`) ou edita (com a `version` lida). */
     saveOperator: (operator: OperatorDraft) => request<Operator>('POST', '/operators', operator),
-    operatorStats: (params: { from?: string; to?: string } = {}) => request<{ currency: string | null; operators: OperatorStats[] }>('GET', `/operators/stats${q(params)}`),
+    reports: (params: { schedule?: string; limit?: number } = {}) => request<ScheduledReport[]>('GET', `/reports${q({ schedule: params.schedule, limit: params.limit?.toString() })}`),
+        operatorStats: (params: { from?: string; to?: string } = {}) => request<{ currency: string | null; operators: OperatorStats[] }>('GET', `/operators/stats${q(params)}`),
     knowledge: () => request<KnowledgeDoc[]>('GET', '/knowledge'),
     saveKnowledge: (doc: Partial<Pick<KnowledgeDoc, 'id'>> & Pick<KnowledgeDoc, 'title' | 'content' | 'audience'> & { tags?: string[] }) =>
       request<KnowledgeDoc>('POST', '/knowledge', doc),

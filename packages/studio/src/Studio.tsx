@@ -8,16 +8,18 @@ import { ModelSettings } from './Keys.js';
 import { KnowledgeBase } from './Knowledge.js';
 import { MemoryBrowser } from './Memory.js';
 import { OperatorsTeam } from './Operators.js';
+import { ReportsList } from './Reports.js';
 import { SchedulesEditor } from './Schedules.js';
 import { TeamMemory } from './TeamMemory.js';
 import { Tabs } from './ui.js';
 import { UsageReport } from './Usage.js';
 
-export type StudioSection = 'approvals' | 'board' | 'operators' | 'behavior' | 'automations' | 'knowledge' | 'memory' | 'usage' | 'keys' | 'audit';
+export type StudioSection = 'approvals' | 'board' | 'reports' | 'operators' | 'behavior' | 'automations' | 'knowledge' | 'memory' | 'usage' | 'keys' | 'audit';
 
 const LABELS: Record<StudioSection, string> = {
   approvals: 'Aprovações',
   board: 'Tarefas',
+  reports: 'Relatórios',
   operators: 'Operadores',
   behavior: 'Regras',
   automations: 'Automações',
@@ -60,6 +62,7 @@ export function DolfinhosStudio({ sections, section, defaultSection, onSectionCh
   const panels: Record<StudioSection, () => ReactNode> = {
     approvals: () => <ApprovalsInbox onCount={onCount} />,
     board: () => <TaskBoard />,
+    reports: () => <ReportsList />,
     operators: () => <OperatorsTeam />,
     behavior: () => <BehaviorSettings currency={currency ?? null} />,
     automations: () => (

@@ -88,6 +88,7 @@ interface Draft {
   instruction: string;
   operator: string;
   enabled: boolean;
+  report: boolean;
   when: When;
   timeZone?: string;
 }
@@ -138,6 +139,7 @@ export function SchedulesEditor() {
       cron: toCron(draft.when),
       instruction: draft.instruction.trim(),
       enabled: draft.enabled,
+      ...(draft.report ? { report: true } : {}),
       ...(draft.operator ? { operator: draft.operator } : {}),
       ...(draft.timeZone ? { timeZone: draft.timeZone } : {}),
       ...(draft.description.trim() ? { description: draft.description.trim() } : {}),
@@ -162,7 +164,7 @@ export function SchedulesEditor() {
       actions={
         !draft && (
           <Button
-            onClick={() => setDraft({ originalId: null, description: '', instruction: '', operator: '', enabled: true, when: { frequency: 'weekdays', time: '08:00', weekday: 1, day: 1, hours: 2, cron: '0 8 * * 1-5' } })}
+            onClick={() => setDraft({ originalId: null, description: '', instruction: '', operator: '', enabled: true, report: false, when: { frequency: 'weekdays', time: '08:00', weekday: 1, day: 1, hours: 2, cron: '0 8 * * 1-5' } })}
             disabled={!!saving}
           >
             Nova tarefa agendada
@@ -186,6 +188,7 @@ export function SchedulesEditor() {
                     <p className="dlf-item-meta">
                       {describeCron(a.cron)}
                       {operatorName(a.operator) ? ` · ${operatorName(a.operator)}` : ''}
+                      {a.report ? ' · vira relatório' : ''}
                       {at && (
                         <>
                           {' · próxima: '}
@@ -214,6 +217,7 @@ export function SchedulesEditor() {
                           instruction: a.instruction,
                           operator: a.operator ?? '',
                           enabled: a.enabled !== false,
+                          report: a.report === true,
                           when: fromCron(a.cron),
                           ...(a.timeZone ? { timeZone: a.timeZone } : {}),
                         })
@@ -325,6 +329,10 @@ export function SchedulesEditor() {
               onChange={(e) => setDraft({ ...draft, instruction: e.target.value })}
             />
           </Field>
+          <label className="dlf-choice">
+            <input type="checkbox" checked={draft.report} onChange={(e) => setDraft({ ...draft, report: e.target.checked })} />
+            <span>Guardar o resultado como relatório (aba Relatórios)</span>
+          </label>
           <label className="dlf-choice">
             <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />
             <span>Ativa</span>

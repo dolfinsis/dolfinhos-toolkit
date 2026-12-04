@@ -38,6 +38,7 @@ export { ModelSettings, ProviderKeys } from './Keys.js';
 export { KnowledgeBase } from './Knowledge.js';
 export { MemoryBrowser, MyMemory } from './Memory.js';
 export { OperatorsTeam } from './Operators.js';
+export { ReportsList } from './Reports.js';
 export { describeCron, SchedulesEditor } from './Schedules.js';
 export { TeamMemory } from './TeamMemory.js';
 export { DolfinhosStudio } from './Studio.js';

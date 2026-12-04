@@ -420,6 +420,17 @@
   color: var(--dlf-fg);
 }
 
+/* Relatório: o título é o conteúdo principal, não um "ver mais". */
+.dlf-report > summary {
+  color: var(--dlf-fg);
+  font-size: inherit;
+  width: auto;
+}
+
+.dlf-report .dlf-artifact {
+  max-width: 44rem;
+}
+
 .dlf-dl {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
