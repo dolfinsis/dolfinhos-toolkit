@@ -361,6 +361,29 @@ As ferramentas são `quadro_ver`, `quadro_criar` e `quadro_atualizar` (só organ
 
 No Studio (aba Tarefas), o que espera uma pessoa aparece primeiro. Quem administra faz tudo; os outros criam tarefas para pessoas e mexem nas que são deles. Mudar responsável ou situação usa a versão lida, para não sobrescrever o que o operador acabou de fazer. Rotas: `GET /dolfinhos/board` (`status=all`, `mine=1`, `parent=<id>`) e `POST /dolfinhos/board`.
 
+### Consultas de análise
+
+O operador responde "quanto vendemos por mês?" usando consultas que a aplicação declara, nunca SQL livre. A empresa vem do contexto do servidor, não do modelo: filtre sempre por `tenantId`.
+
+```ts
+const vendasPorMes = defineQuery({
+  name: 'vendas_por_mes',
+  title: 'Vendas por mês',
+  description: 'Total vendido e meta de cada mês.',
+  parameters: z.object({ meses: z.number().int().min(1).max(24).default(6) }),
+  columns: [
+    { key: 'mes', label: 'Mês' },
+    { key: 'vendido', label: 'Vendido', type: 'money' },
+    { key: 'meta', label: 'Meta', type: 'money' },
+  ],
+  run: ({ meses }, { tenantId, limit }) => repo.vendasPorMes(tenantId, meses, limit),
+});
+
+createOrchestrator({ capabilities: [...capabilities, ...analysisTools([vendasPorMes])], ... });
+```
+
+Cada consulta vira uma ferramenta de leitura (etiqueta `analise`, para dar só a operadores dessa área). O modelo pode pedir `mostrar: { como: 'barras', titulo: '...' }` (ou `tabela`, `linhas`, `pizza`): ele vê no máximo 50 linhas, e a tela recebe um artefato com até 500 linhas no `tool.result`. As linhas passam só com as colunas declaradas. Uma ferramenta própria também pode mostrar algo devolvendo `withArtifact(saida, artefato)`.
+
 ### Uso e custos
 
 Cada execução registra tokens por modelo (inclusive os lidos do cache). Com uma tabela de preços, vira custo, e cada empresa pode ter um limite mensal: ao chegar nele, as execuções param antes de chamar o modelo, sem consumir aprovações pendentes.
@@ -484,6 +507,8 @@ O visual vem de variáveis CSS (`--dlf-font`, `--dlf-primary`, `--dlf-radius`…
 
 `useDolfinhos()` devolve as mensagens, o agente ativo e a aprovação pendente (com a frase legível de cada ação), e as funções `sendMessage`, `approveAction`, `rejectAction`, `stop` e `reset`.
 
+Tabelas e gráficos que um operador mostrou chegam em `message.tools[i].artifact`. `<ArtifactView artifact={tool.artifact} />` desenha em SVG, sem dependências, com os dados numa tabela abaixo; as cores das séries vêm de `--dlf-series-1` a `--dlf-series-4`.
+
 ## Eventos SSE
 
 | Evento | Payload |
@@ -493,7 +518,7 @@ O visual vem de variáveis CSS (`--dlf-font`, `--dlf-primary`, `--dlf-radius`…
 | `text.delta` | `{ agentId, chunk }` |
 | `tool.calling` | `{ agentId, toolCallId, toolName, title?, args }` |
 | `tool.approval_required` | `{ agentId, executionId, toolCallId, toolName, title?, args, description, summary? }` |
-| `tool.result` | `{ agentId, toolCallId, toolName, title?, status: success \| error \| rejected, output }` |
+| `tool.result` | `{ agentId, toolCallId, toolName, title?, status: success \| error \| rejected, output, artifact? }` |
 | `run.completed` | `{ status: completed \| awaiting_approval, usage, durationMs }` |
 | `run.error` | `{ code, message }` |
 
