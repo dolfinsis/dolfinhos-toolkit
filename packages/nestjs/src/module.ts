@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { ModelConfigError, OperatorConflictError, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
+import { ModelConfigError, OperatorConflictError, TaskConflictError, type TaskStore, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
 import {
   createDolfinhos,
   CredentialValidationError,
@@ -118,7 +118,13 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
   /** Trabalhos próprios da aplicação na mesma fila, por tipo. */
   jobs?: Record<string, (job: Job) => Promise<void>>;
   /**
-   * Roda a fila neste processo. Padrão: sim, quando há `queue`. Desligue nas
+   * Quadro de tarefas e missões (rotas `/dolfinhos/board`). Tarefas de
+   * operadores rodam no worker. Quem administra faz tudo; os outros criam
+   * tarefas para pessoas e mexem nas que são deles.
+   */
+  board?: TaskStore;
+  /**
+   * Roda a fila e o quadro neste processo. Padrão: sim, quando há `queue` ou `board`. Desligue nas
    * instâncias que só atendem HTTP se tiver um processo só para trabalhos.
    */
   worker?: boolean | { pollMs?: number; limit?: number };
@@ -268,6 +274,7 @@ export class DolfinhosService implements OnApplicationBootstrap, OnApplicationSh
       ...(options.memoryItems ? { memoryItems: options.memoryItems } : {}),
       ...(options.queue ? { queue: options.queue } : {}),
       ...(options.jobs ? { jobs: options.jobs } : {}),
+      ...(options.board ? { board: options.board } : {}),
       ...(options.episodes ? { episodes: options.episodes } : {}),
       ...(options.operators ? { operators: options.operators } : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
@@ -280,12 +287,12 @@ export class DolfinhosService implements OnApplicationBootstrap, OnApplicationSh
       ...(options.onError ? { onError: options.onError } : {}),
     });
     if (options.migrate !== false) {
-      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.memoryItems, options.queue, options.operators, options.credentials?.store]) {
+      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.memoryItems, options.queue, options.board, options.operators, options.credentials?.store]) {
         const migrate = (store as { migrate?: () => Promise<void> } | undefined)?.migrate;
         if (migrate) await migrate.call(store).catch((e: unknown) => options.onError?.(e));
       }
     }
-    if (options.queue && options.worker !== false) {
+    if ((options.queue || options.board) && options.worker !== false) {
       const settings = typeof options.worker === 'object' ? options.worker : {};
       this.worker = this.dolfinhos!.startWorker({ ...(settings.pollMs ? { pollMs: settings.pollMs } : {}), ...(settings.limit ? { limit: settings.limit } : {}) });
     }
@@ -625,6 +632,49 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       if (!ctx) return json(res, 401, UNAUTHORIZED);
       if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
       json(res, 200, await this.service.client.schedules.upcoming(this.service.client.tenantOf(ctx)));
+    }
+
+    /** Quadro de tarefas: em aberto (padrão), `status=all`, ou só as minhas com `mine=1`. */
+    @Get('board')
+    async board(@Req() req: any, @Res() res: unknown, @Query('status') status?: string, @Query('mine') mine?: string, @Query('parent') parent?: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      const self = this.service.selfSubject(ctx);
+      if (mine && !self) return json(res, 200, []);
+      json(
+        res,
+        200,
+        await this.service.client.board.list(this.service.client.tenantOf(ctx), {
+          ...(status === 'all' ? {} : { status: ['open', 'doing', 'waiting'] }),
+          ...(mine && self ? { assignee: self } : {}),
+          ...(parent ? { parentId: parent } : {}),
+        }),
+      );
+    }
+
+    /** Cria (sem `id`) ou muda (com `id` e `version`) uma tarefa. Passar para operador é só para quem administra. */
+    @Post('board')
+    async boardSave(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      const tenantId = this.service.client.tenantOf(ctx);
+      const input = (body ?? {}) as { id?: unknown; assignee?: { type?: unknown } | null };
+      if (!this.service.canManage(ctx)) {
+        if (input.assignee?.type === 'operator') return json(res, 403, FORBIDDEN);
+        if (typeof input.id === 'string') {
+          const task = await this.service.client.board.get(tenantId, input.id);
+          const self = this.service.selfSubject(ctx);
+          const own = !!task && !!self && ((task.assignee?.type === self.type && task.assignee.id === self.id) || (task.createdBy?.type === self.type && task.createdBy.id === self.id));
+          if (task && (!own || task.assignee?.type === 'operator')) return json(res, 403, FORBIDDEN);
+        }
+      }
+      try {
+        json(res, 200, await this.service.client.board.save(tenantId, body, ctx.actor as Actor | undefined));
+      } catch (error) {
+        if (error instanceof SettingsValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        if (error instanceof TaskConflictError) return json(res, 409, { error: { code: 'conflict', message: error.message } });
+        throw error;
+      }
     }
 
     /** Operadores da empresa: quem administra vê todos; os outros, só os ativos (para mostrar nome e rosto). */

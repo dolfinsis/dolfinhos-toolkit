@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { createModelRouter, createInMemoryOperatorStore, createInMemoryAdapter, createInMemoryAuditStore, createInMemoryCredentialStore, createInMemoryFactStore,
   createInMemoryMemoryItemStore,
+  createInMemoryTaskStore,
   createInMemoryJobQueue, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
 import { Body, type CanActivate, Controller, Delete, Get, type ExecutionContext, Injectable, Module, Param, Patch, Post, Query, Req, SetMetadata, Sse, UnauthorizedException } from '@nestjs/common';
 import { APP_GUARD, NestFactory, Reflector } from '@nestjs/core';
@@ -103,6 +104,7 @@ const options: DolfinhosModuleOptions<Ctx> = {
   knowledge: createInMemoryKnowledgeStore(),
   facts: createInMemoryFactStore(),
   memoryItems: createInMemoryMemoryItemStore(),
+  board: createInMemoryTaskStore(),
   queue: createInMemoryJobQueue(),
   worker: { pollMs: 20 },
   operators: createInMemoryOperatorStore(),
@@ -302,6 +304,18 @@ describe('administração', () => {
     expect((await del(`/dolfinhos/memory-items/${rule.json.id}`, 'bia:AGENT')).status).toBe(403);
     expect((await del(`/dolfinhos/memory-items/${pref.json.id}`, 'bia:AGENT')).status).toBe(200);
     expect((await del(`/dolfinhos/memory-items/${pref.json.id}`)).status).toBe(404);
+
+    // Quadro: qualquer pessoa da equipe cria tarefas para pessoas e mexe nas dela; passar para operador é de quem administra.
+    expect((await post('/dolfinhos/board', { title: 'Conferir caixa', assignee: { type: 'operator', id: 'financeiro' } }, 'bia:AGENT')).status).toBe(403);
+    const myTask = await post('/dolfinhos/board', { title: 'Ligar para o fornecedor', assignee: { type: 'user', id: 'bia' } }, 'bia:AGENT');
+    expect(myTask.json).toMatchObject({ status: 'open', createdBy: { id: 'bia' } });
+    const others = await post('/dolfinhos/board', { title: 'Revisar contrato', assignee: { type: 'user', id: 'ana' } });
+    expect((await post('/dolfinhos/board', { id: others.json.id, version: others.json.version, status: 'done' }, 'bia:AGENT')).status).toBe(403);
+    const closed = await post('/dolfinhos/board', { id: myTask.json.id, version: myTask.json.version, status: 'done', note: 'Combinado para sexta' }, 'bia:AGENT');
+    expect(closed.json).toMatchObject({ status: 'done', notes: [{ by: 'bia', text: 'Combinado para sexta' }] });
+    expect((await post('/dolfinhos/board', { id: myTask.json.id, version: myTask.json.version, status: 'open' }, 'bia:AGENT')).status).toBe(409);
+    expect((await (await get('/dolfinhos/board?mine=1', 'bia:AGENT')).json())).toEqual([]);
+    expect((await (await get('/dolfinhos/board?status=all', 'bia:AGENT')).json()).map((t: { title: string }) => t.title).sort()).toEqual(['Ligar para o fornecedor', 'Revisar contrato']);
 
     const put = (path: string, body: unknown, user = 'ana:ADMIN') => fetch(base + path, { method: 'PUT', headers: { authorization: `Bearer ${user}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     expect((await get('/dolfinhos/credentials', 'bia:AGENT')).status).toBe(403);
