@@ -11,7 +11,7 @@ A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a
 | `@dolfinhos/nestjs` | Descobre as rotas da aplicação NestJS e as transforma em capacidades; `DolfinhosService` e endpoint `/dolfinhos/mcp` |
 | `@dolfinhos/react` | `DolfinhosProvider` e `useDolfinhos()`, sem componentes visuais |
 | `@dolfinhos/studio` | Telas de administração prontas: aprovações, operadores, regras, automações, conhecimento, memória, custos, auditoria |
-| `@dolfinhos/connectors` | Conectores: internet com proteção SSRF, APIs com OpenAPI, servidores MCP externos, WhatsApp (API oficial e Evolution API) e e-mail (SMTP e IMAP) e OAuth2 por empresa |
+| `@dolfinhos/connectors` | Conectores: internet com proteção SSRF, APIs com OpenAPI, descoberta de rotas de Express, Fastify e Next.js, servidores MCP externos, WhatsApp (API oficial e Evolution API) e e-mail (SMTP e IMAP) e OAuth2 por empresa |
 | `@dolfinhos/avatar` | Rosto dos operadores em SVG: forma arredondada em contorno, só com olhos, com expressões que seguem o que o agente está fazendo |
 | `@dolfinhos/providers` | DeepSeek, Claude e ChatGPT prontos: modelo com a chave da empresa, teste de chave e lista de modelos |
 | `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento, memória, memória de processos (`pgvector` opcional) e fila de trabalhos em Postgres |
@@ -54,6 +54,27 @@ cd packages/standalone && docker compose up -d
 ```
 
 A administração da IA vem pronta em `/studio`: basta um link no menu da aplicação. Variáveis, Spring Security e front-end em [packages/standalone/README.md](packages/standalone/README.md).
+
+## Começo rápido (Express, Fastify, Next.js)
+
+Sem NestJS, a aplicação descreve as próprias rotas em OpenAPI e o servidor separado faz o resto (o mesmo da seção acima, com `APP_OPENAPI_URL` apontando para a rota abaixo). Cada ação chama a aplicação com o login da própria pessoa. Login, cadastro, webhooks, health e o próprio Dolfinhos ficam de fora (`DEFAULT_EXCLUDE`); caminhos com curinga também, com aviso.
+
+```ts
+import { expressRoutes, fastifyRoutes, isServiceRequest, openApiFromRoutes } from '@dolfinhos/connectors';
+
+const ajustes = { 'POST /api/cards/:id/move': { summary: 'Mover negócio', risk: 'high' }, 'DELETE /api/contas/:id': { ignore: true } };
+
+// Express (4 ou 5), depois de registrar as rotas:
+app.get('/dolfinhos/openapi.json', (req, res) => {
+  if (!isServiceRequest(req.headers.authorization, process.env.APP_SERVICE_TOKEN)) return res.sendStatus(401);
+  res.json(openApiFromRoutes(expressRoutes(app), { title: 'CRM', serverUrl: 'https://crm.suaempresa.com.br', routes: ajustes }));
+});
+
+// Fastify, antes de registrar as rotas (aproveita schema.body, schema.querystring e schema.params):
+const rotas = fastifyRoutes(fastify);
+```
+
+No Next.js (App Router), a descoberta lê os arquivos na hora do build: `npx dolfinhos openapi --next app --name CRM --server https://crm.suaempresa.com.br` escreve `dolfinhos-openapi.json` (ajustes por rota em `dolfinhos.routes.json`), que uma rota protegida por `isServiceRequest` entrega. O tipo de cada ação vem do verbo; `x-dolfinhos` na especificação (`kind`, `risk`, `ignore`) ajusta, e vale também para OpenAPI escrito à mão.
 
 ## Os conceitos
 
@@ -665,7 +686,7 @@ O primeiro compila, testa e simula a publicação; o segundo publica de verdade.
 - **Fase G (feita):** memória de processos: procedimentos, restrições (com bloqueio garantido), preferências e episódios automáticos, por empresa, operador, pessoa ou cliente, com revisão no Studio e `pgvector` opcional.
 - **Fase H (feita):** agenda por empresa e operador, fila durável no Postgres com repetição e idempotência, worker, quadro de tarefas e missões entre operadores e pessoas, avisos ao vivo entre instâncias (`LISTEN/NOTIFY`) e limites por operador.
 - **Fase I (feita):** consultas de análise com tabelas e gráficos na conversa, painel de cada operador, OpenTelemetry, relatórios agendados e avaliações (`dolfinhos eval`).
-- **Fase J (em andamento):** servidor separado com OpenAPI para Java e outras linguagens (imagem Docker e `docker compose`), Studio em `/studio`, diferença de capacidades entre subidas e assistente de conectores. Falta a descoberta para Express, Fastify e Next.js. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
+- **Fase J (feita):** servidor separado com OpenAPI para Java e outras linguagens (imagem Docker e `docker compose`), Studio em `/studio`, diferença de capacidades entre subidas, assistente de conectores e descoberta para Express, Fastify e Next.js. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
 
 ## Licença
 

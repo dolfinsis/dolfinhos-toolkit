@@ -27,7 +27,7 @@ Sem Docker: `npm i @dolfinhos/standalone` e `npx dolfinhos-server`, com as vari�
 |---|---|
 | `DATABASE_URL` | Postgres (obrigatório). |
 | `PORT` | Padrão: 4000. |
-| `APP_OPENAPI_URL` | O OpenAPI 3 em JSON (no Spring com springdoc: `/v3/api-docs`). |
+| `APP_OPENAPI_URL` | O OpenAPI 3 em JSON (no Spring com springdoc: `/v3/api-docs`; em Express, Fastify e Next.js, a rota com `openApiFromRoutes`, veja o README principal). Buscado com o `APP_SERVICE_TOKEN`. |
 | `APP_BASE_URL` | Endereço da API, se o OpenAPI não trouxer um absoluto em `servers`. |
 | `APP_SERVICE_TOKEN` | Token das chamadas de agenda, bots e operadores. |
 | `APP_TENANT_HEADER` | Cabeçalho da empresa nessas chamadas. Padrão: `x-tenant-id`. |
