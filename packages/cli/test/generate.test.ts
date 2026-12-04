@@ -43,3 +43,14 @@ describe('generate', () => {
     await expect(generate({ url: 'http://app/dolfinhos', token: 'tk', current: {}, fetch: fetchImpl })).rejects.toThrow(/administra/);
   });
 });
+
+describe('generate --check', () => {
+  it('aponta o que falta e o que sobrou, sem pedir descrições', async () => {
+    const { fetchImpl, describeCalls } = fakeApp();
+    const { checkCatalog } = await import('../src/generate.js');
+    const result = await checkCatalog({ url: 'http://app/dolfinhos', token: 'tk', current: { pipes_list: {}, cards_move: {}, antigo: {} }, fetch: fetchImpl });
+    expect(result).toEqual({ missing: ['pipes_create'], obsolete: ['antigo'] });
+    expect(describeCalls).toEqual([]);
+    expect(await checkCatalog({ url: 'http://app/dolfinhos', token: 'tk', current: { pipes_list: {}, cards_move: {}, pipes_create: {} }, fetch: fetchImpl })).toEqual({ missing: [], obsolete: [] });
+  });
+});

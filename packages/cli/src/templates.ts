@@ -3,6 +3,7 @@ import {
   createPostgresAdapter,
   createPostgresEventBus,
   createPostgresAuditStore,
+  createPostgresCatalogStore,
   createPostgresFactStore,
   createPostgresJobQueue,
   createPostgresKnowledgeStore,
@@ -86,6 +87,8 @@ export const dolfinhosConfig: DolfinhosModuleOptions = {
   bus: createPostgresEventBus({ client: pool }),
   board,
   usage: createPostgresUsageStore({ client: pool }),
+  // O que entrou, saiu ou mudou de risco nas ações desde a última subida (log e aba Operadores do Studio).
+  catalog: createPostgresCatalogStore({ client: pool }),
   // Preço por milhão de tokens, para a tela de custos e o limite mensal de cada empresa. Confira no seu provedor.
   pricing: { currency: 'USD', models: { 'gpt-4.1-mini': { input: 0.4, output: 1.6 } } },
 

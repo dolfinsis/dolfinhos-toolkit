@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { caseFileName, recordEval, runEvals, type EvalCaseFile } from './eval.js';
-import { generate } from './generate.js';
+import { checkCatalog, generate } from './generate.js';
 import { NEST_CONFIG_TEMPLATE } from './templates.js';
 
 const HELP = `Dolfinhos: camada de IA para a sua aplicação.
@@ -16,6 +16,10 @@ Uso:
       Pergunta à aplicação rodando quais ações ela tem e escreve títulos e
       descrições para as que faltam no arquivo. Revise e versione o arquivo.
       O token também pode vir de DOLFINHOS_TOKEN.
+
+  dolfinhos generate --check --url <...> --token <...> [--out dolfinhos.capabilities.json]
+      Para o CI: sai com código 1 se há ações sem descrição no arquivo ou
+      entradas de ações que não existem mais. Não chama a IA nem escreve.
 
   dolfinhos eval record --url <...> --token <...> --session <id> [--name "cancelar pedido pago"] [--out evals/<nome>.json]
       Grava uma conversa como caso de avaliação: o que a IA respondeu, o
@@ -43,6 +47,7 @@ async function main(argv: string[]) {
       token: { type: 'string' },
       out: { type: 'string' },
       all: { type: 'boolean', default: false },
+      check: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -81,6 +86,17 @@ Próximos passos:
     }
     const out = resolve(values.out ?? 'dolfinhos.capabilities.json');
     const current = existsSync(out) ? (JSON.parse(await readFile(out, 'utf8')) as Record<string, Record<string, unknown>>) : {};
+    if (values.check) {
+      const { missing, obsolete } = await checkCatalog({ url, token, current });
+      if (missing.length) console.log(`Sem descrição em ${out}: ${missing.join(', ')}`);
+      if (obsolete.length) console.log(`No arquivo, mas não existem mais na aplicação: ${obsolete.join(', ')}`);
+      if (missing.length || obsolete.length) {
+        console.log('Rode "dolfinhos generate" (e apague as obsoletas) e versione o arquivo.');
+        return 1;
+      }
+      console.log(`${out} está em dia com a aplicação.`);
+      return 0;
+    }
     const result = await generate({ url, token, current, all: values.all, log: (line) => console.log(line) });
     await writeFile(out, `${JSON.stringify(result.catalog, null, 2)}\n`);
     console.log(`\n${result.added.length} descritas, gravado em ${out}.`);
