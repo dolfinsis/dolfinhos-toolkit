@@ -24,6 +24,8 @@ export type ScreenContext = Record<string, unknown>;
 
 export interface ToolCallMeta {
   agentId: string;
+  /** Operador que está rodando (quando o agente é um operador cadastrado). */
+  operatorId?: string;
   toolCallId: string;
   screen: ScreenContext;
   abortSignal?: AbortSignal;

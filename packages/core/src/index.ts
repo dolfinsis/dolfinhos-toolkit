@@ -57,3 +57,5 @@ export { API_KEY_PATTERN, createInMemoryCredentialStore, last4, redactSecrets } 
 export type { CredentialInfo, CredentialStore } from './credentials.js';
 export { createModelRouter, MissingModelError, ModelConfigError } from './models.js';
 export type { ActiveModels, ModelProviderDef, ModelRouter, ModelRouterConfig } from './models.js';
+export { boardTools, createInMemoryTaskStore, MAX_TASK_NOTES, MAX_TASK_RUNS, TaskConflictError, taskInputSchema, taskView } from './board.js';
+export type { BoardTask, TaskAssignee, TaskFormInput, TaskInput, TaskNote, TaskPatch, TaskStatus, TaskStore } from './board.js';

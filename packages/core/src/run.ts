@@ -580,6 +580,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
     try {
       const output = await tool.execute(parsed.data, ctx, {
         agentId: owner.id,
+        ...(owner.operatorId ? { operatorId: owner.operatorId } : {}),
         toolCallId: call.toolCallId,
         screen,
         ...(abortSignal ? { abortSignal } : {}),
