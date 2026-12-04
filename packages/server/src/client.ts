@@ -42,6 +42,14 @@ import {
   type TaskPatch,
   type TaskStatus,
   type TaskStore,
+  type ReportStore,
+  type ScheduledReport,
+  recordEval,
+  runEval,
+  type EvalCase,
+  type EvalReport,
+  reportFromEvents,
+  reportLimit,
   type MemoryKind,
   type MemoryScope,
   type MemoryStatus,
@@ -214,6 +222,10 @@ export interface DolfinhosConfig<TCtx extends object = ServerContext> {
    * adiada. Dê `boardTools` ao chefe e aos operadores para eles atualizarem.
    */
   board?: TaskStore;
+  /** Guarda o resultado das tarefas da agenda marcadas como relatório (`report: true`). */
+  reports?: ReportStore;
+  /** Chamado a cada relatório guardado: mande por e-mail ou WhatsApp para quem a aplicação quiser. */
+  onReport?: (report: ScheduledReport) => void | Promise<void>;
   /**
    * Avisos entre instâncias ("aprovações mudaram", "quadro mudou") para as
    * telas recarregarem sozinhas (`watch`). Padrão: só este processo. Com
@@ -441,6 +453,21 @@ export interface Dolfinhos<TCtx extends object = ServerContext> {
     configure(tenantId: string | null, choice: unknown, actor?: Actor): Promise<TenantModelConfig>;
     reset(tenantId: string | null, actor?: Actor): Promise<void>;
   };
+  /** Relatórios da agenda, mais recentes primeiro. */
+  reports: {
+    list(query: { tenantId: string | null; scheduleId?: string; limit?: number }): Promise<ScheduledReport[]>;
+  };
+  /**
+   * Avaliações (`dolfinhos eval`): uma conversa gravada vira teste de
+   * regressão. A repetição usa o modelo da gravação e os resultados gravados
+   * das ferramentas; nada da aplicação roda e a IA não é chamada.
+   */
+  evals: {
+    /** Grava a sessão (da mesma empresa de `ctx`) como caso. `null`: sessão não encontrada. */
+    record(args: { sessionId: string; name: string; ctx: TCtx }): Promise<EvalCase | null>;
+    /** Repete o caso com as regras, ferramentas e operadores de agora. Lança `EvalInputError` se o caso não vale. */
+    run(args: { evalCase: unknown; ctx: TCtx }): Promise<EvalReport>;
+  };
   /** Uso e custo de IA da empresa num período. */
   usage: {
     summary(query: UsageQuery): Promise<UsageSummary & { currency: string | null; budget: { monthly: number } | null }>;
@@ -533,6 +560,33 @@ export class SettingsValidationError extends Error {
   }
 }
 
+export class EvalInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EvalInputError';
+  }
+}
+
+const evalOutcome = z.enum(['ran', 'asked', 'denied', 'invalid', 'missing', 'error', 'rejected']);
+const evalCaseSchema = z.object({
+  version: z.literal(1),
+  name: z.string().min(1).max(200),
+  recordedAt: z.string().max(64),
+  pod: z.string().max(100).optional(),
+  messages: z.array(z.string().max(20_000)).min(1).max(200),
+  steps: z
+    .array(
+      z.object({
+        agentId: z.string().max(200).optional(),
+        text: z.string().max(100_000).optional(),
+        toolCalls: z.array(z.object({ id: z.string().min(1).max(200), name: z.string().min(1).max(200), input: z.unknown() })).max(50),
+      }),
+    )
+    .max(500),
+  results: z.record(z.string(), z.object({ status: z.enum(['success', 'error', 'rejected']), output: z.unknown() })),
+  expected: z.array(z.object({ toolCallId: z.string().max(200), tool: z.string().max(200), outcome: evalOutcome })).max(1000),
+});
+
 const oneOrMany = <T extends z.ZodType>(schema: T) => z.union([schema, z.array(schema).max(100)]);
 const ruleSchema = z.object({
   id: z.string().max(100).optional(),
@@ -569,6 +623,7 @@ const scheduleSchema = z
     operator: z.string().trim().min(1).max(48).optional(),
     enabled: z.boolean().optional(),
     description: z.string().max(200).optional(),
+    report: z.boolean().optional(),
   })
   .superRefine((v, ctx) => {
     try {
@@ -703,6 +758,22 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
   async function tenantSettings(tenantId: string | null): Promise<TenantSettings | null> {
     if (!config.settings) return null;
     return config.settings.get(settingsKey(tenantId));
+  }
+
+  /** Regras da empresa mais as restrições aprovadas na memória com bloqueio (só restringem). */
+  async function tenantRulesOf(tenantId: string | null, settings: TenantSettings | null) {
+    return [
+      ...(settings?.rules ?? []),
+      ...(config.memoryItems ? restrictionRules(await config.memoryItems.list({ tenantId, kind: 'restriction', status: 'active', scopes: [{ type: 'tenant', id: '' }] })) : []),
+    ];
+  }
+
+  /** O que a repetição de uma avaliação precisa: pod e regras de agora, como numa execução. */
+  async function evalOptions(tenantId: string | null, podName: string | undefined, ctx: TCtx) {
+    const evalPod = pods[podName ?? 'app'];
+    if (!evalPod) throw new EvalInputError(`O pod "${podName}" não existe mais nesta aplicação.`);
+    const rules = await tenantRulesOf(tenantId, await tenantSettings(tenantId));
+    return { pod: evalPod, ctx, policies: [config.policies ?? []], ...(rules.length ? { tenantPolicies: rules } : {}) };
   }
 
   type Prepared = { ok: true; input: RunRequest; screen: Record<string, unknown>; state: SessionState; claimed: SessionState };
@@ -875,10 +946,29 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     const actor: Actor = { type: 'service', id: `schedule:${id}`, tenantId: job.tenantId };
     const meta = { schedule: id };
     const ctx = await serviceCtx({ tenantId: job.tenantId, actor, channel: 'task', meta });
-    const instruction = schedule.operator
-      ? `Tarefa da agenda para o operador "${schedule.operator}" (passe para ele com acionar_operador): ${schedule.instruction}`
+    const task = schedule.report
+      ? `${schedule.instruction}\n\nIsto é um relatório para a equipe: termine com o relatório completo, em texto claro, e mostre tabelas e gráficos (\`mostrar\`) quando ajudarem.`
       : schedule.instruction;
-    await runToResult({ message: instruction }, ctx, { source: 'schedule', meta });
+    const instruction = schedule.operator ? `Tarefa da agenda para o operador "${schedule.operator}" (passe para ele com acionar_operador): ${task}` : task;
+    const result = await runToResult({ message: instruction }, ctx, { source: 'schedule', meta });
+    if (schedule.report && config.reports) await saveReport(job.tenantId, schedule, result);
+  }
+
+  async function saveReport(tenantId: string | null, schedule: TenantSchedule, result: ChatResult) {
+    const saved: ScheduledReport = {
+      id: crypto.randomUUID(),
+      tenantId,
+      scheduleId: schedule.id,
+      title: schedule.description || schedule.instruction.slice(0, 80),
+      at: new Date().toISOString(),
+      status: result.status,
+      ...reportFromEvents(result.events),
+      sessionId: result.sessionId,
+      ...(result.error ? { error: result.error.message } : {}),
+    };
+    await config.reports!.save(saved);
+    notify('reports.changed', tenantId);
+    if (config.onReport) await Promise.resolve(config.onReport(saved)).catch(report);
   }
 
   async function runJob(job: Job) {
@@ -1085,10 +1175,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       }
       const c = ctx as { actor?: Actor; channel?: string };
       // Restrições aprovadas na memória com bloqueio entram como regras da empresa: só restringem.
-      const tenantRules = [
-        ...(settings?.rules ?? []),
-        ...(config.memoryItems ? restrictionRules(await config.memoryItems.list({ tenantId: state.tenantId, kind: 'restriction', status: 'active', scopes: [{ type: 'tenant', id: '' }] })) : []),
-      ];
+      const tenantRules = await tenantRulesOf(state.tenantId, settings);
       const run = runPod({
         pod: podOf(state),
         ctx,
@@ -1796,6 +1883,28 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         if (!config.models) return;
         await config.models.reset(tenantId);
         await auditCredential(tenantId, actor, 'modelos', 'delete', { modelos: 'automático' });
+      },
+    },
+
+    reports: {
+      async list({ tenantId, scheduleId, limit }) {
+        return config.reports ? config.reports.list({ tenantId, ...(scheduleId ? { scheduleId } : {}), limit: reportLimit(limit) }) : [];
+      },
+    },
+
+    evals: {
+      async record({ sessionId, name, ctx }) {
+        const { memory: store } = requireRuntime();
+        const state = await store.load(sessionId);
+        // Quem administra grava qualquer conversa da própria empresa; de outra empresa, como inexistente.
+        if (!state || state.tenantId !== owner(ctx).tenantId) return null;
+        return recordEval(name, state.messages, { ...(await evalOptions(state.tenantId, state.pod, ctx)), ...(state.pod ? { podName: state.pod } : {}) });
+      },
+      async run({ evalCase, ctx }) {
+        const parsed = evalCaseSchema.safeParse(evalCase);
+        if (!parsed.success) throw new EvalInputError(`Caso de avaliação inválido: ${parsed.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`);
+        const valid = parsed.data as EvalCase;
+        return runEval(valid, await evalOptions(owner(ctx).tenantId, valid.pod, ctx));
       },
     },
 

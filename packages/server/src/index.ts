@@ -1,4 +1,4 @@
-export { createDolfinhos, CredentialValidationError, NO_TENANT, SettingsValidationError, SSE_HEADERS } from './client.js';
+export { createDolfinhos, CredentialValidationError, EvalInputError, NO_TENANT, SettingsValidationError, SSE_HEADERS } from './client.js';
 export { OperatorConflictError } from '@dolfinhos/core';
 export type {
   ApprovalItem,
