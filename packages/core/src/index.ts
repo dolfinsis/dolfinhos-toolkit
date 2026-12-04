@@ -12,7 +12,10 @@ export type { MemoryAdapter, PendingApproval, QueuedToolCall, SessionState } fro
 export * from './protocol.js';
 export type { ModelMessage } from 'ai';
 export { auditLimit, createInMemoryAuditStore, createInMemorySettingsStore, patchSettings } from './governance.js';
-export type { AuditQuery, AuditRecord, AuditStore, SettingsStore, TenantAutomation, TenantModelConfig, TenantSettings } from './governance.js';
+export type { AuditQuery, AuditRecord, AuditStore, SettingsStore, TenantAutomation, TenantModelConfig, TenantSchedule, TenantSettings } from './governance.js';
+export { DEFAULT_TIME_ZONE, isValidTimeZone, nextCronRun, parseCron } from './schedule.js';
+export { createInMemoryJobQueue, DEFAULT_LEASE_MS, retryDelay } from './queue.js';
+export type { EnqueueInput, Job, JobQueue, JobStatus } from './queue.js';
 export { buildWorker, createOrchestrator, DIRECTIVE, searchCatalog } from './orchestrator.js';
 export type { ApprovedPlan, CatalogEntry, DynamicAgentSpec, OrchestrationConfig, OrchestratorConfig, OrchestratorOperators, PlanStep } from './orchestrator.js';
 export {

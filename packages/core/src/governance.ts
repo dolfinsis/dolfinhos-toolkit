@@ -16,6 +16,20 @@ export interface TenantAutomation {
   description?: string;
 }
 
+/** Tarefa recorrente da empresa: no horário da agenda, o assistente (ou um operador) faz o que a instrução pede. */
+export interface TenantSchedule {
+  id: string;
+  /** Cron de 5 campos, no fuso `timeZone` (ex.: `0 8 * * 1-5`: dias úteis às 8h). */
+  cron: string;
+  /** Padrão: `America/Sao_Paulo`. */
+  timeZone?: string;
+  instruction: string;
+  /** Operador que faz o trabalho (padrão: o chefe decide). */
+  operator?: string;
+  enabled?: boolean;
+  description?: string;
+}
+
 /** Provedor e modelo de cada papel que a empresa escolheu (com a chave dela). */
 export interface TenantModelConfig {
   provider: string;
@@ -27,6 +41,7 @@ export interface TenantSettings {
   /** Escolha de provedor e modelos (gravada pela tela de modelos, não por `settings.set`). */
   ai?: TenantModelConfig;
   automations?: TenantAutomation[];
+  schedules?: TenantSchedule[];
   /** Limite de gasto com IA por mês (na moeda de `pricing`). Ao passar, novas execuções param. */
   budget?: { monthly: number };
   /** Preferências e instruções da empresa ("respostas curtas", "nunca prometa prazo"). */
