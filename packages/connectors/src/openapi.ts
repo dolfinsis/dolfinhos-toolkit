@@ -72,6 +72,9 @@ export function openApiTools<TCtx extends object = ServerContext>(options: OpenA
       if (!raw) continue;
       const operation: OpenApiOperation = { method, path, operationId: raw.operationId, summary: raw.summary, tags: raw.tags ?? [] };
       if (options.include && !options.include(operation)) continue;
+      // `x-dolfinhos` (da descoberta ou escrito à mão na especificação): tipo, risco ou esconder.
+      const marked = (raw['x-dolfinhos'] ?? {}) as { kind?: CapabilityKind; risk?: RiskLevel; ignore?: boolean };
+      if (marked.ignore) continue;
 
       let name = toolName(options.prefix ?? '', operation);
       for (let n = 2; used.has(name); n++) name = `${name.slice(0, 60)}_${n}`;
@@ -90,7 +93,7 @@ export function openApiTools<TCtx extends object = ServerContext>(options: OpenA
       const json = body.content?.['application/json']?.schema;
       if (json) shape.body = body.required ? zodFromJsonSchema(json, spec) : zodFromJsonSchema(json, spec).optional();
 
-      const verdict = options.classify?.(operation) ?? {};
+      const verdict = options.classify?.(operation) ?? { ...(marked.kind ? { kind: marked.kind } : {}), ...(marked.risk ? { risk: marked.risk } : {}) };
       const kind = verdict.kind ?? KIND[method];
       const description = [raw.summary, raw.description].filter(Boolean).join('. ').slice(0, 1000) || `${method.toUpperCase()} ${path}`;
 
