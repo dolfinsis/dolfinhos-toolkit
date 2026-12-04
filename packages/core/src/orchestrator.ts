@@ -12,6 +12,9 @@ import {
   OperatorConflictError,
   type OperatorStore,
 } from './operators.js';
+import type { KnowledgeAudience } from './knowledge.js';
+import type { MemoryItemStore } from './memory-items.js';
+import { processMemoryPrompt } from './memory-tools.js';
 
 /**
  * Saída especial de uma tool do orquestrador: o `runPod` aplica o efeito
@@ -239,6 +242,27 @@ export interface OrchestratorOperators<TCtx extends object> {
   store: OperatorStore;
   /** Empresa do contexto. Padrão: `ctx.tenantId ?? ctx.actor.tenantId`, como as sessões. */
   tenantOf?: (ctx: TCtx) => string | null;
+  /**
+   * Memória de processos: as restrições, preferências e procedimentos de cada
+   * operador entram nas instruções dele quando é acionado (os da empresa toda
+   * vão nas instruções comuns, com `processMemoryPrompt`).
+   */
+  memory?: MemoryItemStore;
+  /** Quem vê a memória dos operadores. Padrão: `internal`. */
+  memoryAudience?: KnowledgeAudience | ((ctx: TCtx) => KnowledgeAudience);
+}
+
+/** Memória que vale só para um operador. */
+function operatorMemory<TCtx extends object>(config: OrchestratorOperators<TCtx>, ctx: TCtx, op: { id: string; name: string }) {
+  if (!config.memory) return Promise.resolve('');
+  return processMemoryPrompt({
+    store: config.memory,
+    ctx,
+    scopes: () => ({ [op.name]: { type: 'operator', id: op.id, label: op.name } }),
+    tenant: false,
+    ...(config.memoryAudience ? { audience: config.memoryAudience } : {}),
+    ...(config.tenantOf ? { tenantOf: config.tenantOf } : {}),
+  });
 }
 
 /** Ações por operador acionado. Acima disso o modelo se perde entre ferramentas. */
@@ -270,13 +294,14 @@ function operatorTools<TCtx extends object>(config: OrchestratorOperators<TCtx>)
       // Só o que a política deixa este contexto usar: o operador nunca ganha mais do que quem pediu.
       const allowed = selectCapabilities((await meta.catalog?.()) ?? [], op.capabilities).map((c) => c.name);
       if (!allowed.length) throw new Error(`${op.name} não tem ações permitidas para esta pessoa. Resolva você ou peça a quem administra para ajustar a função dele.`);
+      const instructions = [operatorInstructions(op), await operatorMemory(config, ctx, op)].filter(Boolean).join('\n');
       return directive({
         spawn: {
           name: op.name,
           objective: objetivo,
           capabilities: allowed.slice(0, MAX_OPERATOR_ACTIONS),
           operatorId: op.id,
-          ...(operatorInstructions(op) ? { instructions: operatorInstructions(op) } : {}),
+          ...(instructions ? { instructions } : {}),
         },
       });
     },
@@ -341,12 +366,13 @@ function operatorTools<TCtx extends object>(config: OrchestratorOperators<TCtx>)
 }
 
 /** Identidade do chefe e lista da equipe, para o prompt do orquestrador. */
-async function teamPrompt<TCtx extends object>(config: OrchestratorOperators<TCtx>, tenantId: string | null) {
+async function teamPrompt<TCtx extends object>(config: OrchestratorOperators<TCtx>, tenantId: string | null, ctx: TCtx) {
   const chief = await ensureChief(config.store, tenantId);
   const team = (await config.store.list(tenantId)).filter((o) => o.status === 'active' && o.id !== CHIEF_OPERATOR_ID);
   return [
     `Seu nome é ${chief.name} (${chief.role}).`,
     operatorInstructions(chief),
+    await operatorMemory(config, ctx, chief),
     team.length
       ? 'Equipe (passe tarefas da área de cada um com acionar_operador; use delegar_tarefa só quando ninguém cobre):\n' +
         team.map((o) => `- ${o.id}: ${o.name}, ${o.role}${o.description ? `. ${o.description}` : ''}`).join('\n')
@@ -423,7 +449,7 @@ export function createOrchestrator<TCtx extends object = ServerContext>(config: 
     ...(config.settings ? { settings: config.settings } : {}),
     systemPrompt: async (args: PromptArgs<TCtx>) => {
       const own = typeof config.systemPrompt === 'function' ? await config.systemPrompt(args) : config.systemPrompt;
-      const identity = team ? await teamPrompt(config.operators!, team.tenantOf(args.ctx)) : undefined;
+      const identity = team ? await teamPrompt(config.operators!, team.tenantOf(args.ctx), args.ctx) : undefined;
       return [ORCHESTRATION_RULES, identity, own].filter(Boolean).join('\n\n');
     },
     tools: [meta.search, meta.delegate, meta.plan, ...(team ? [team.call, team.propose] : [])] as DolfinhosTool<TCtx>[],

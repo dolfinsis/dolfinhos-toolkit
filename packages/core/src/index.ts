@@ -37,8 +37,19 @@ export { costOf, createInMemoryUsageStore, priceOf, summarizeUsage } from './usa
 export type { ModelPrice, Pricing, UsageQuery, UsageRecord, UsageStore, UsageSummary, UsageTotals } from './usage.js';
 export { chunkText, createInMemoryFactStore, createInMemoryKnowledgeStore, MAX_FACTS_PER_SUBJECT, normalizeText, searchTerms } from './knowledge.js';
 export type { Fact, FactStore, FactSubject, KnowledgeAudience, KnowledgeDoc, KnowledgeHit, KnowledgeSearch, KnowledgeStore } from './knowledge.js';
-export { knowledgeTool, memoryPrompt, rememberTool } from './memory-tools.js';
-export type { FactSubjects } from './memory-tools.js';
+export { knowledgeTool, memoryPrompt, processMemoryPrompt, processMemoryTools, rememberTool } from './memory-tools.js';
+export type { FactSubjects, MemoryScopes } from './memory-tools.js';
+export {
+  createInMemoryMemoryItemStore,
+  MAX_EPISODES_PER_SCOPE,
+  MAX_PROPOSED_MEMORIES,
+  MEMORY_KINDS,
+  memoryItemInputSchema,
+  restrictionRules,
+  sameMemory,
+  TENANT_SCOPE,
+} from './memory-items.js';
+export type { MemoryDeny, MemoryItem, MemoryItemInput, MemoryItemQuery, MemoryItemStore, MemoryKind, MemoryScope, MemoryStatus } from './memory-items.js';
 export { API_KEY_PATTERN, createInMemoryCredentialStore, last4, redactSecrets } from './credentials.js';
 export type { CredentialInfo, CredentialStore } from './credentials.js';
 export { createModelRouter, MissingModelError, ModelConfigError } from './models.js';
