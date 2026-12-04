@@ -3,6 +3,7 @@ import { openApiTools } from '@dolfinhos/connectors';
 import {
   createPostgresAdapter,
   createPostgresAuditStore,
+  createPostgresCatalogStore,
   createPostgresCredentialStore,
   createPostgresEventBus,
   createPostgresFactStore,
@@ -144,6 +145,7 @@ export function standaloneOptions(config: StandaloneConfig, deps: StandaloneDeps
     board,
     operators,
     reports: createPostgresReportStore({ client: pool }),
+    catalog: createPostgresCatalogStore({ client: pool }),
     models,
     ...(credentials ? { credentials: { store: credentials } } : {}),
   };
