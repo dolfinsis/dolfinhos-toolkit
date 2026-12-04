@@ -53,7 +53,7 @@ cp packages/standalone/.env.example packages/standalone/.env   # APP_OPENAPI_URL
 cd packages/standalone && docker compose up -d
 ```
 
-Variáveis, Spring Security e front-end em [packages/standalone/README.md](packages/standalone/README.md).
+A administração da IA vem pronta em `/studio`: basta um link no menu da aplicação. Variáveis, Spring Security e front-end em [packages/standalone/README.md](packages/standalone/README.md).
 
 ## Os conceitos
 

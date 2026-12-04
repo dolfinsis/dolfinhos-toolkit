@@ -39,14 +39,22 @@ Sem Docker: `npm i @dolfinhos/standalone` e `npx dolfinhos-server`, com as vari�
 | `AUTH_CLAIM_USER`, `AUTH_CLAIM_TENANT`, `AUTH_CLAIM_ROLES` | Onde ler cada dado (aceita `realm_access.roles`). Padrões: `sub`, `tenant_id`, `roles`. |
 | `ADMIN_ROLES` | Perfis que administram (regras, operadores, auditoria). Padrão: `ADMIN`. |
 | `CORS_ORIGINS` | Front-ends que chamam o Dolfinhos direto do navegador. |
+| `APP_PUBLIC_URL` | Endereço da aplicação para o botão "Voltar" do Studio. |
+| `STUDIO_ENABLED` | `false` desliga a página `/studio`. Padrão: ligada. |
 | `AI_PROVIDER`, `AI_API_KEY`, `AI_MODEL` | Chave da plataforma (`deepseek`, `anthropic` ou `openai`). |
 | `DOLFINHOS_SECRET` | Criptografa as chaves que cada empresa cadastra no Studio (32+ caracteres). |
 
 Falta algo obrigatório ou há combinação inválida: o servidor não sobe e lista tudo o que falta de uma vez.
 
-## No front-end
+## Studio pronto em `/studio`
 
-O chat e o Studio são os mesmos da integração com NestJS, apontando para o endereço do Dolfinhos e mandando o token da pessoa:
+A administração da IA (aprovações, tarefas, relatórios, operadores, regras, automações, conhecimento, memória, custos, modelo e auditoria) vem pronta em `/studio`, sem nada para instalar no front-end. Ponha no menu da aplicação um link para `https://<dolfinhos>/studio#token=<o JWT da pessoa>`: o que vem depois do `#` não vai ao servidor nem aparece em logs, e a página guarda o token só naquela aba e o tira do endereço. Com sessão por cookie no mesmo domínio, basta `/studio`.
+
+Só quem tem um perfil de `ADMIN_ROLES` vê o Studio; os outros veem "Sem permissão". Token vencido ou inválido leva a "Entre pela aplicação", com o botão de voltar para `APP_PUBLIC_URL`. A página só fala com o próprio servidor e não pode ser embutida em outro site (CSP com `frame-ancestors 'none'`).
+
+## No front-end (React)
+
+Para embutir o chat ou o Studio no front-end da aplicação, os componentes são os mesmos da integração com NestJS, apontando para o endereço do Dolfinhos e mandando o token da pessoa:
 
 ```tsx
 <DolfinhosProvider endpoint="https://dolfinhos.loja.exemplo/dolfinhos" headers={() => ({ authorization: `Bearer ${token()}` })}>
