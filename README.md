@@ -10,7 +10,8 @@ A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a
 | `@dolfinhos/server` | `createDolfinhos()` e `createMcpServer()`: cliente do painel (SSE), bots, automações e servidor MCP (Streamable HTTP) |
 | `@dolfinhos/nestjs` | Descobre as rotas da aplicação NestJS e as transforma em capacidades; `DolfinhosService` e endpoint `/dolfinhos/mcp` |
 | `@dolfinhos/react` | `DolfinhosProvider` e `useDolfinhos()`, sem componentes visuais |
-| `@dolfinhos/studio` | Telas de administração prontas: aprovações, regras, automações, conhecimento, memória, custos, auditoria |
+| `@dolfinhos/studio` | Telas de administração prontas: aprovações, operadores, regras, automações, conhecimento, memória, custos, auditoria |
+| `@dolfinhos/avatar` | Rosto dos operadores em SVG: forma arredondada em contorno, só com olhos, com expressões que seguem o que o agente está fazendo |
 | `@dolfinhos/providers` | DeepSeek, Claude e ChatGPT prontos: modelo com a chave da empresa, teste de chave e lista de modelos |
 | `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento e memória em Postgres |
 | `@dolfinhos/cli` | `dolfinhos init` e `dolfinhos generate` |
@@ -173,6 +174,30 @@ Regras do plano aprovado:
 - **Auditoria:** cada ação executada sob um plano é registrada com o id dele (`plano:<id>`).
 - **Sessão:** os especialistas criados ficam gravados nela. Uma aprovação no meio do trabalho de um especialista retoma com ele; uma mensagem nova volta para o orquestrador.
 - **Limites:** um especialista por vez, e no máximo `maxWorkers` (padrão 5) por pedido.
+
+### Operadores: a equipe de IA de cada empresa
+
+Um especialista do orquestrador existe só durante um pedido. Um **operador** fica cadastrado: tem nome, rosto, função, jeito de trabalhar e o que nunca fazer. Cada empresa começa com um, o **operador-chefe** (o próprio orquestrador). Depois:
+
+- **O chefe aciona** os operadores da equipe com `acionar_operador`, e só cria especialista temporário quando ninguém cobre o trabalho.
+- **O chefe propõe** um operador novo com `propor_operador` quando um tipo de trabalho se repete. A proposta fica inativa até alguém que administra revisar e ativar no Studio.
+- **Quem administra cria, edita, pausa e arquiva** na aba Operadores do Studio.
+
+```ts
+const operators = createPostgresOperatorStore({ client: pool }); // ou createInMemoryOperatorStore()
+
+DolfinhosModule.forRoot({
+  // ...
+  operators,
+  pod: ({ capabilities }) => createOrchestrator({ name: 'Assistente', capabilities, model, operators: { store: operators } }),
+});
+```
+
+- **As ações do operador vêm por área.** Etiquetas e entidades das capacidades (`{ tags: ['chamados'], kinds: ['read', 'update'] }`), não nomes: uma rota nova com a mesma etiqueta entra sozinha.
+- **Nunca mais do que quem pediu.** Ao ser acionado, o operador recebe só as ações da área dele que a política deixa aquele contexto usar, e cada ação ainda passa pela política e pelas aprovações. Um operador nunca cria outro ativo.
+- **O chefe não sai de cena:** fica sempre ativo, e o id `chefe` é reservado.
+- **Rotas:** `GET /dolfinhos/operators` (quem administra vê todos; os outros, só os ativos, para mostrar nome e rosto) e `POST /dolfinhos/operators` (cria sem `version`, edita com a `version` lida; `409` se outra pessoa gravou antes).
+- **No painel:** o evento `agent.active` traz `operatorId`. Use `<OperatorHead>` de `@dolfinhos/avatar/react` com `expressionFor(evento.type)` para o rosto reagir: pensando, falando, usando ferramenta, esperando aprovação, feliz ao terminar, erro.
 
 ### Agentes fixos
 
@@ -468,6 +493,8 @@ O primeiro compila, testa e simula a publicação; o segundo publica de verdade.
 - **Fase B (feita):** orquestrador que monta agentes sob demanda, busca de capacidades e aprovação de plano inteiro.
 - **Fase C (feita):** bots de cliente com ator de serviço, caixa de aprovações, eventos com gatilhos da aplicação e automações escritas pela empresa.
 - **Fase D (feita):** base de conhecimento, memória de longo prazo, uso e custos com limite mensal, Studio de administração e pacotes prontos para o npm.
+- **Fase E (feita):** operadores cadastrados por empresa, com rosto, função e restrições; o chefe aciona e propõe operadores; aba Operadores no Studio.
+- **Próximas:** conectores (cliente MCP, OpenAPI, internet, WhatsApp, e-mail), memória de processos, agenda e fila, e o modo servidor separado para backends Java. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
 
 ## Licença
 
