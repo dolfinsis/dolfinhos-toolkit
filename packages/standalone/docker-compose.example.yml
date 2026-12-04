@@ -1,0 +1,41 @@
+# Dolfinhos ao lado de uma aplicação Java (ou qualquer outra com OpenAPI).
+# Copie para docker-compose.yml, crie o .env (veja .env.example) e rode:
+#   docker compose up -d
+services:
+  dolfinhos:
+    build:
+      context: ../..
+      dockerfile: packages/standalone/Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://dolfinhos:${POSTGRES_PASSWORD}@postgres:5432/dolfinhos
+    ports:
+      - "4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: dolfinhos
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: dolfinhos
+    volumes:
+      - dolfinhos-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dolfinhos"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # A sua aplicação. Se ela já roda em outro lugar, apague este serviço e
+  # aponte APP_OPENAPI_URL para o endereço dela.
+  # app:
+  #   image: minha-empresa/minha-api:latest
+  #   ports:
+  #     - "8080:8080"
+
+volumes:
+  dolfinhos-data:
