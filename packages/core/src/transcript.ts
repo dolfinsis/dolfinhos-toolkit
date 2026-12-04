@@ -2,7 +2,7 @@ import type { ModelMessage } from 'ai';
 import type { PendingApproval } from './memory.js';
 import type { DynamicAgentSpec } from './orchestrator.js';
 import type { Pod } from './pod.js';
-import type { SessionSnapshot, TranscriptMessage, TranscriptToolCall, TranscriptToolStatus } from './protocol.js';
+import type { Artifact, SessionSnapshot, TranscriptMessage, TranscriptToolCall, TranscriptToolStatus } from './protocol.js';
 import { HANDOFF_PREFIX } from './tool.js';
 
 interface SnapshotSource {
@@ -79,6 +79,8 @@ export function toSessionSnapshot(state: SnapshotSource, pod: Pod<any>): Session
         if (!tool) continue;
         tool.status = (readTag(part.providerOptions, 'status') as TranscriptToolStatus | undefined) ?? 'success';
         tool.output = 'value' in part.output ? part.output.value : undefined;
+        const artifact = (part.providerOptions as { dolfinhos?: { artifact?: Artifact } } | undefined)?.dolfinhos?.artifact;
+        if (artifact) tool.artifact = artifact;
       }
     }
   });

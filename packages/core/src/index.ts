@@ -62,3 +62,5 @@ export type { BoardTask, TaskAssignee, TaskFormInput, TaskInput, TaskNote, TaskP
 export { createInMemoryEventBus } from './bus.js';
 export type { BusMessage, EventBus } from './bus.js';
 export type { OperatorLimits } from './operators.js';
+export { analysisTools, ARTIFACT, defineQuery, withArtifact } from './analysis.js';
+export type { AnalysisQuery } from './analysis.js';

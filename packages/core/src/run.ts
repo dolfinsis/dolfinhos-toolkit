@@ -1,5 +1,7 @@
 import { jsonSchema, stepCountIs, streamText, tool as aiTool, type JSONValue, type ModelMessage, type ToolSet } from 'ai';
+import { ARTIFACT, isWithArtifact } from './analysis.js';
 import type { PendingApproval, QueuedToolCall } from './memory.js';
+import type { Artifact } from './protocol.js';
 import { buildWorker, DIRECTIVE, isDirective, type ApprovedPlan, type CatalogEntry, type Directive, type DynamicAgentSpec } from './orchestrator.js';
 import { handoffToolName, resolvePrompt, resolveValue, type AgentConfig, type Pod, type PromptArgs } from './pod.js';
 import { redactSecrets } from './credentials.js';
@@ -451,6 +453,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
     call: QueuedToolCall,
     status: 'success' | 'error' | 'rejected',
     output: unknown,
+    artifact?: Artifact,
   ): Generator<CoreEvent, void> {
     const value = limitSize(toJsonValue(output));
     messages.push({
@@ -461,7 +464,8 @@ export async function* runPod<TCtx extends object = ServerContext>(
           toolCallId: call.toolCallId,
           toolName: call.toolName,
           output: { type: 'json', value },
-          providerOptions: { dolfinhos: { status } },
+          // O artefato fica guardado junto para o histórico; o modelo vê só `value`.
+          providerOptions: { dolfinhos: { status, ...(artifact ? { artifact: toJsonValue(artifact) } : {}) } },
         },
       ],
     });
@@ -474,6 +478,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
       ...(title ? { title } : {}),
       status,
       output: value,
+      ...(artifact ? { artifact } : {}),
     };
   }
 
@@ -604,7 +609,8 @@ export async function* runPod<TCtx extends object = ServerContext>(
         await audit(call, tool, { decision: preApproved ? 'approved' : 'auto', status: 'success', input: parsed.data, ...(decision.rule ? { rule: decision.rule } : {}), ...decider });
         return outcome;
       }
-      yield* settle(call, 'success', output);
+      if (isWithArtifact(output)) yield* settle(call, 'success', output.output, output[ARTIFACT]);
+      else yield* settle(call, 'success', output);
       await audit(call, tool, { decision: preApproved ? 'approved' : 'auto', status: 'success', input: parsed.data, ...(decision.rule ? { rule: decision.rule } : {}), ...decider });
     } catch (error) {
       yield* settle(call, 'error', { error: errorMessage(error) });
