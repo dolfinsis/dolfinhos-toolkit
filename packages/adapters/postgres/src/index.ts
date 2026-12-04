@@ -9,6 +9,7 @@ export { createOperatorsTableSQL, createPostgresOperatorStore } from './operator
 export { createMemoryItemsTableSQL, createPostgresMemoryItemStore } from './memory-items.js';
 export type { PostgresMemoryItemOptions } from './memory-items.js';
 export { createJobsTableSQL, createPostgresJobQueue } from './queue.js';
+export { createPostgresTaskStore, createTasksTableSQL } from './board.js';
 export type { PostgresCredentialOptions } from './credentials.js';
 
 /**
