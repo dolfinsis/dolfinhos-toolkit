@@ -91,10 +91,41 @@ export interface AuditQuery {
   limit?: number;
 }
 
+/** Ações de um operador num período, pela auditoria. */
+export interface OperatorActivity {
+  operatorId: string;
+  /** Ações registradas (consultas só entram com `auditReads`). */
+  actions: number;
+  /** Liberadas pela política sem perguntar. */
+  auto: number;
+  approved: number;
+  rejected: number;
+  /** Barradas pela política ou por um limite. */
+  denied: number;
+  /** Ações que falharam ao rodar. */
+  errors: number;
+}
+
 export interface AuditStore {
   append(record: AuditRecord): Promise<void>;
   /** Mais recentes primeiro. */
   list(query: AuditQuery): Promise<AuditRecord[]>;
+  /** Ações por operador no período (`from` inclusivo, `to` exclusivo, ISO). */
+  activity?(query: { tenantId: string | null; from: string; to: string }): Promise<OperatorActivity[]>;
+}
+
+/** Soma os registros por operador (registros sem operador ficam de fora). */
+export function summarizeActivity(records: Pick<AuditRecord, 'operatorId' | 'decision' | 'status'>[]): OperatorActivity[] {
+  const by = new Map<string, OperatorActivity>();
+  for (const r of records) {
+    if (!r.operatorId) continue;
+    const a = by.get(r.operatorId) ?? { operatorId: r.operatorId, actions: 0, auto: 0, approved: 0, rejected: 0, denied: 0, errors: 0 };
+    a.actions++;
+    if (r.decision === 'auto' || r.decision === 'approved' || r.decision === 'rejected' || r.decision === 'denied') a[r.decision]++;
+    if (r.status === 'error') a.errors++;
+    by.set(r.operatorId, a);
+  }
+  return [...by.values()].sort((a, b) => b.actions - a.actions);
 }
 
 /** Limite de uma consulta de auditoria: inteiro de 1 a 500 (padrão 50). */
@@ -147,6 +178,9 @@ export function createInMemoryAuditStore(): AuditStore {
         .sort((a, b) => (a.at < b.at ? 1 : -1))
         .slice(0, limit)
         .map((r) => structuredClone(r));
+    },
+    async activity(query) {
+      return summarizeActivity(records.filter((r) => r.tenantId === query.tenantId && r.at >= query.from && r.at < query.to));
     },
   };
 }

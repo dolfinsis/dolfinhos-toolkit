@@ -5,6 +5,7 @@ import type { Artifact } from './protocol.js';
 import { buildWorker, DIRECTIVE, isDirective, type ApprovedPlan, type CatalogEntry, type Directive, type DynamicAgentSpec } from './orchestrator.js';
 import { handoffToolName, resolvePrompt, resolveValue, type AgentConfig, type Pod, type PromptArgs } from './pod.js';
 import { redactSecrets } from './credentials.js';
+import { startSpan, withSpan, type TelemetryAttributes, type TelemetryTracer } from './telemetry.js';
 import type { DolfinhosEvent, ModelUsage, RunErrorCode, RunUsage } from './protocol.js';
 import { capabilityInfo, decideWithTenant, DEFAULT_POLICIES, toolRules, type Actor, type PolicyDecision, type PolicyRule, type PolicyRuleData } from './policy.js';
 import { HANDOFF_PREFIX, modelInputSchema, type CapabilityKind, type DolfinhosTool, type RiskLevel, type ScreenContext, type ServerContext } from './tool.js';
@@ -53,6 +54,8 @@ export interface RunPodInput<TCtx extends object = ServerContext> {
   agents?: DynamicAgentSpec[];
   /** Plano aprovado em andamento. Uma nova mensagem do usuário o encerra. */
   plan?: ApprovedPlan | null;
+  /** Tracer do OpenTelemetry: um span por chamada de ferramenta, filho do span ativo. */
+  tracer?: TelemetryTracer;
 }
 
 /** Uma decisão sobre uma capacidade: o que foi pedido, quem decidiu e no que deu. */
@@ -74,7 +77,8 @@ export interface AuditEntry {
   status: 'success' | 'error' | 'rejected' | 'denied';
   error?: string;
   /** Quem aprovou ou recusou, quando foi alguém além do dono da sessão. */
-  decidedBy?: Actor;
+  decidedBy?: Actor;  /** Operador cadastrado que pediu a ação. */
+  operatorId?: string;
 }
 
 export interface RunResult {
@@ -132,6 +136,11 @@ export async function* runPod<TCtx extends object = ServerContext>(
   let spawnedThisRun = 0;
   /** Ações (não consultas) de cada agente com `maxActions` nesta execução. */
   const actionsBy = new Map<string, number>();
+  /** Situação e decisão de cada chamada, para o span dela (só com `tracer`). */
+  const traced = new Map<string, { status?: string; decision?: string; ran?: boolean }>();
+  const note = (toolCallId: string, info: { status?: string; decision?: string }) => {
+    if (input.tracer) traced.set(toolCallId, { ...traced.get(toolCallId), ...info });
+  };
 
   let agent = getAgent(input.activeAgentId ?? '') ?? getAgent(pod.entryAgentId)!;
   // Mensagem nova não é para o especialista de uma tarefa anterior: volta para quem o criou.
@@ -240,8 +249,10 @@ export async function* runPod<TCtx extends object = ServerContext>(
         // canExecute, refine assíncrono ou requiresApproval que lançam viram erro da tool.
         yield* settle(call, 'error', { error: errorMessage(error) });
         await audit(call, toolOf(call), { decision: 'failed', status: 'error', input: call.input, error: errorMessage(error) });
+        traceUnrun(call, 'done');
         continue;
       }
+      traceUnrun(call, outcome.type);
       if (outcome.type === 'pause') {
         const pending: PendingApproval = {
           executionId: outcome.executionId,
@@ -312,6 +323,38 @@ export async function* runPod<TCtx extends object = ServerContext>(
 
   // --- funções internas -----------------------------------------------------
 
+  function toolSpanAttributes(call: QueuedToolCall): TelemetryAttributes {
+    const operatorId = getAgent(call.agentId)?.operatorId;
+    return {
+      'gen_ai.operation.name': 'execute_tool',
+      'gen_ai.tool.name': call.toolName,
+      'gen_ai.tool.call.id': call.toolCallId,
+      'dolfinhos.agent.id': call.agentId,
+      ...(operatorId ? { 'dolfinhos.operator.id': operatorId } : {}),
+    };
+  }
+
+  /** Roda a ferramenta num span ativo: o que a aplicação medir lá dentro fica como filho. */
+  function runTraced<T>(call: QueuedToolCall, decision: string, fn: () => Promise<T>) {
+    traced.set(call.toolCallId, { ran: true });
+    return withSpan(input.tracer, `execute_tool ${call.toolName}`, { ...toolSpanAttributes(call), 'dolfinhos.tool.decision': decision }, async (span) => {
+      const output = await fn();
+      span?.setAttribute('dolfinhos.tool.status', 'success');
+      return output;
+    });
+  }
+
+  /** Chamada que não chegou a rodar (barrada, inválida, esperando aprovação): um span curto com o motivo. */
+  function traceUnrun(call: QueuedToolCall, outcome: CallOutcome['type']) {
+    const info = traced.get(call.toolCallId);
+    traced.delete(call.toolCallId);
+    if (!input.tracer || info?.ran || outcome === 'handoff') return;
+    const span = startSpan(input.tracer, `execute_tool ${call.toolName}`, toolSpanAttributes(call))!;
+    const status = outcome === 'pause' ? 'awaiting_approval' : (info?.status ?? 'error');
+    span.setAttributes({ 'dolfinhos.tool.status': status, ...(info?.decision ? { 'dolfinhos.tool.decision': info.decision } : {}) });
+    span.end();
+  }
+
   function completed(status: 'completed' | 'awaiting_approval'): CoreEvent {
     return { type: 'run.completed', status, usage: { ...usage }, durationMs: Date.now() - started };
   }
@@ -343,12 +386,15 @@ export async function* runPod<TCtx extends object = ServerContext>(
     tool: DolfinhosTool<TCtx> | undefined,
     entry: Pick<AuditEntry, 'decision' | 'status' | 'input'> & { rule?: string; error?: string; decidedBy?: Actor },
   ) {
+    note(call.toolCallId, { decision: entry.decision });
     if (!input.onAudit || !tool) return;
     const info = capabilityInfo(tool);
+    const operatorId = getAgent(call.agentId)?.operatorId;
     try {
       await input.onAudit({
         at: new Date().toISOString(),
         agentId: call.agentId,
+        ...(operatorId ? { operatorId } : {}),
         toolCallId: call.toolCallId,
         capability: info.name,
         kind: info.kind,
@@ -456,6 +502,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
     artifact?: Artifact,
   ): Generator<CoreEvent, void> {
     const value = limitSize(toJsonValue(output));
+    note(call.toolCallId, { status });
     messages.push({
       role: 'tool',
       content: [
@@ -596,14 +643,16 @@ export async function* runPod<TCtx extends object = ServerContext>(
       args: parsed.data,
     };
     try {
-      const output = await tool.execute(parsed.data, ctx, {
-        agentId: owner.id,
-        ...(owner.operatorId ? { operatorId: owner.operatorId } : {}),
-        toolCallId: call.toolCallId,
-        screen,
-        ...(abortSignal ? { abortSignal } : {}),
-        catalog: catalogFor,
-      });
+      const output = await runTraced(call, preApproved ? 'approved' : 'auto', async () =>
+        tool.execute(parsed.data, ctx, {
+          agentId: owner.id,
+          ...(owner.operatorId ? { operatorId: owner.operatorId } : {}),
+          toolCallId: call.toolCallId,
+          screen,
+          ...(abortSignal ? { abortSignal } : {}),
+          catalog: catalogFor,
+        }),
+      );
       if (isDirective(output)) {
         const outcome = yield* applyDirective(call, owner, output[DIRECTIVE]);
         await audit(call, tool, { decision: preApproved ? 'approved' : 'auto', status: 'success', input: parsed.data, ...(decision.rule ? { rule: decision.rule } : {}), ...decider });

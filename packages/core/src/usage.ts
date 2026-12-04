@@ -68,6 +68,8 @@ export interface UsageSummary {
   byDay: Array<UsageTotals & { day: string }>;
   byModel: Array<UsageTotals & { model: string }>;
   byChannel: Array<UsageTotals & { channel: string }>;
+  /** Só o uso de operadores cadastrados. */
+  byOperator?: Array<UsageTotals & { operatorId: string }>;
 }
 
 export interface UsageStore {
@@ -95,8 +97,14 @@ const emptyTotals = (): UsageTotals => ({ runs: 0, calls: 0, inputTokens: 0, cac
 /** Soma registros num resumo (usado pelo armazenamento em memória e em testes). */
 export function summarizeUsage(records: UsageRecord[]): UsageSummary {
   const total = emptyTotals();
-  const groups = { day: new Map<string, UsageTotals>(), model: new Map<string, UsageTotals>(), channel: new Map<string, UsageTotals>() };
-  const runs = { total: new Set<string>(), day: new Map<string, Set<string>>(), model: new Map<string, Set<string>>(), channel: new Map<string, Set<string>>() };
+  const groups = { day: new Map<string, UsageTotals>(), model: new Map<string, UsageTotals>(), channel: new Map<string, UsageTotals>(), operatorId: new Map<string, UsageTotals>() };
+  const runs = {
+    total: new Set<string>(),
+    day: new Map<string, Set<string>>(),
+    model: new Map<string, Set<string>>(),
+    channel: new Map<string, Set<string>>(),
+    operatorId: new Map<string, Set<string>>(),
+  };
   const add = (t: UsageTotals, r: UsageRecord) => {
     t.calls += r.calls;
     t.inputTokens += r.inputTokens;
@@ -108,9 +116,10 @@ export function summarizeUsage(records: UsageRecord[]): UsageSummary {
   for (const r of records) {
     add(total, r);
     runs.total.add(r.runId);
-    const keys = { day: r.at.slice(0, 10), model: r.model, channel: r.channel ?? 'app' };
-    for (const dim of ['day', 'model', 'channel'] as const) {
+    const keys = { day: r.at.slice(0, 10), model: r.model, channel: r.channel ?? 'app', operatorId: r.operatorId ?? null };
+    for (const dim of ['day', 'model', 'channel', 'operatorId'] as const) {
       const key = keys[dim];
+      if (key === null) continue;
       if (!groups[dim].has(key)) groups[dim].set(key, emptyTotals());
       add(groups[dim].get(key)!, r);
       if (!runs[dim].has(key)) runs[dim].set(key, new Set());
@@ -118,13 +127,14 @@ export function summarizeUsage(records: UsageRecord[]): UsageSummary {
     }
   }
   total.runs = runs.total.size;
-  const list = <K extends 'day' | 'model' | 'channel'>(dim: K) =>
+  const list = <K extends 'day' | 'model' | 'channel' | 'operatorId'>(dim: K) =>
     [...groups[dim].entries()].map(([key, t]) => ({ ...t, runs: runs[dim].get(key)!.size, [dim]: key }) as UsageTotals & Record<K, string>);
   return {
     total,
     byDay: list('day').sort((a, b) => a.day.localeCompare(b.day)),
     byModel: list('model').sort((a, b) => b.cost - a.cost || b.calls - a.calls),
     byChannel: list('channel').sort((a, b) => b.cost - a.cost || b.calls - a.calls),
+    byOperator: list('operatorId').sort((a, b) => b.cost - a.cost || b.calls - a.calls),
   };
 }
 
