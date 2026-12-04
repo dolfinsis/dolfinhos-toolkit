@@ -481,6 +481,21 @@ createDolfinhos({ ..., models, credentials: { store: credentials } });
 
 As rotas são `GET /dolfinhos/models`, `GET /dolfinhos/models/:provedor/available`, `PUT /dolfinhos/models` e `DELETE /dolfinhos/models` (volta ao automático), só para quem administra. Os provedores das chaves passam a vir do roteador, com o teste de chave de cada um. Empresa sem chave e sem plataforma recebe `MissingModelError`, com a mensagem do que fazer.
 
+### Conectores que cada empresa liga
+
+Na aba Conectores do Studio, quem administra escolhe um conector, cola a credencial, testa e liga, sem mexer no código. Os dados vão para o mesmo cofre das chaves (criptografados), segredos nunca voltam para a tela (só o final) e as ações do conector só aparecem para os operadores da empresa enquanto ele estiver ligado.
+
+```ts
+import { builtinConnectors } from '@dolfinhos/connectors';
+import { connectorTools } from '@dolfinhos/core';
+
+const connectors = builtinConnectors(); // WhatsApp (Meta e Evolution), e-mail SMTP e busca na internet
+createOrchestrator({ ..., capabilities: [...minhasAcoes, ...connectorTools(connectors, credentials)] });
+createDolfinhos({ ..., credentials: { store: credentials }, connectors });
+```
+
+Para um conector próprio, use `defineConnector({ id, label, fields, test, tools })`: `test` recebe os dados e devolve `true` ou a mensagem para a pessoa; `tools` recebe `values(ctx)`, que lê os dados da empresa de quem pede. Endereços que a empresa digita (servidor SMTP, Evolution API) são recusados se apontam para a rede interna, e a Evolution só aceita https, sem seguir redirecionamento. As rotas são `GET /dolfinhos/connectors`, `POST /dolfinhos/connectors/:id/test`, `PUT /dolfinhos/connectors/:id` (testa e liga), `POST /dolfinhos/connectors/:id/enabled` e `DELETE /dolfinhos/connectors/:id`, só para quem administra; cada mudança vai para a auditoria, sem os segredos. A recepção de mensagens (webhooks do WhatsApp, leitura por IMAP) continua configurada no código da aplicação.
+
 ### Servidor MCP (Claude, Gemini, Cursor…)
 
 Além da camada de IA interna, o Dolfinhos pode expor a aplicação como um **servidor MCP** (Streamable HTTP em `POST /dolfinhos/mcp`) governado pelas mesmas capacidades, permissões, regras por empresa, preferências, base de conhecimento e auditoria — inclusive sem precisar de `pod` nem chave de LLM no servidor (quem roda o modelo é o Claude, Gemini ou Cursor conectado).
@@ -650,7 +665,7 @@ O primeiro compila, testa e simula a publicação; o segundo publica de verdade.
 - **Fase G (feita):** memória de processos: procedimentos, restrições (com bloqueio garantido), preferências e episódios automáticos, por empresa, operador, pessoa ou cliente, com revisão no Studio e `pgvector` opcional.
 - **Fase H (feita):** agenda por empresa e operador, fila durável no Postgres com repetição e idempotência, worker, quadro de tarefas e missões entre operadores e pessoas, avisos ao vivo entre instâncias (`LISTEN/NOTIFY`) e limites por operador.
 - **Fase I (feita):** consultas de análise com tabelas e gráficos na conversa, painel de cada operador, OpenTelemetry, relatórios agendados e avaliações (`dolfinhos eval`).
-- **Fase J (em andamento):** servidor separado com OpenAPI para Java e outras linguagens (imagem Docker e `docker compose`). Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
+- **Fase J (em andamento):** servidor separado com OpenAPI para Java e outras linguagens (imagem Docker e `docker compose`), Studio em `/studio`, diferença de capacidades entre subidas e assistente de conectores. Falta a descoberta para Express, Fastify e Next.js. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
 
 ## Licença
 
