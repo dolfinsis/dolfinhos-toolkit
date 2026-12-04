@@ -33,6 +33,13 @@ import {
   type KnowledgeDoc,
   type KnowledgeHit,
   type KnowledgeStore,
+  avatarFromSeed,
+  CHIEF_OPERATOR_ID,
+  ensureChief,
+  operatorIdFrom,
+  operatorInputSchema,
+  type Operator,
+  type OperatorStore,
   type Pod,
   type CapabilitySelector,
   type Pricing,
@@ -143,6 +150,8 @@ export interface DolfinhosConfig<TCtx extends object = ServerContext> {
   knowledge?: KnowledgeStore;
   /** Memória de longo prazo: fatos sobre contatos e pessoas da equipe. */
   facts?: FactStore;
+  /** Operadores de cada empresa (nome, rosto, função e restrições). Passe o mesmo ao `createOrchestrator`. */
+  operators?: OperatorStore;
   /**
    * Chaves de API que cada empresa cadastra (BYOK). Só os provedores listados
    * são aceitos; `validate` testa a chave antes de salvar (`true` ou a mensagem
@@ -296,6 +305,16 @@ export interface Dolfinhos<TCtx extends object = ServerContext> {
     list(args: { tenantId: string | null; subject: Pick<FactSubject, 'type' | 'id'> }): Promise<Fact[]>;
     get(tenantId: string | null, id: string): Promise<Fact | null>;
     remove(tenantId: string | null, id: string): Promise<void>;
+  };
+  /** Operadores da empresa. A lista sempre inclui o chefe (criado na primeira leitura). */
+  operators: {
+    list(tenantId: string | null): Promise<Operator[]>;
+    /**
+     * Cria (sem `version`) ou edita (com a `version` lida). Lança
+     * `SettingsValidationError` se o formato estiver errado e
+     * `OperatorConflictError` se outra pessoa gravou antes.
+     */
+    save(tenantId: string | null, value: unknown, updatedBy?: string): Promise<Operator>;
   };
   /** Chaves de API da empresa. As rotas só veem o final de cada chave; `get` é para o servidor. */
   credentials: {
@@ -1125,6 +1144,59 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       },
       async remove(tenantId, id) {
         await config.facts?.remove(tenantId, id);
+      },
+    },
+
+    operators: {
+      async list(tenantId) {
+        if (!config.operators) return [];
+        await ensureChief(config.operators, tenantId);
+        return config.operators.list(tenantId);
+      },
+      async save(tenantId, value, updatedBy) {
+        const store = config.operators;
+        if (!store) throw new Error('Dolfinhos: configure `operators` para cadastrar operadores.');
+        const parsed = operatorInputSchema.safeParse(value);
+        if (!parsed.success) {
+          throw new SettingsValidationError(parsed.error.issues.map((i) => `${i.path.join('.') || '(raiz)'}: ${i.message}`).join('; '));
+        }
+        const { version, ...input } = parsed.data;
+        await ensureChief(store, tenantId); // a equipe sempre começa pelo chefe
+        if (version === undefined) {
+          const taken = new Set((await store.list(tenantId)).map((o) => o.id));
+          const base = input.id ?? operatorIdFrom(input.name);
+          let id = base;
+          for (let n = 2; !input.id && (taken.has(id) || id === CHIEF_OPERATOR_ID); n++) id = `${base}-${n}`;
+          if (id === CHIEF_OPERATOR_ID) throw new SettingsValidationError('id: "chefe" é reservado para o operador-chefe.');
+          return store.save({
+            ...input,
+            id,
+            tenantId,
+            avatar: input.avatar ?? avatarFromSeed(id),
+            status: input.status ?? 'active',
+            createdBy: { type: 'user', id: updatedBy ?? 'desconhecido' },
+            ...(updatedBy ? { updatedBy } : {}),
+          });
+        }
+        if (!input.id) throw new SettingsValidationError('id: informe o operador que está editando.');
+        const current = input.id === CHIEF_OPERATOR_ID ? await ensureChief(store, tenantId) : await store.get(tenantId, input.id);
+        if (!current) throw new SettingsValidationError(`id: o operador "${input.id}" não existe.`);
+        // O chefe é o orquestrador: não sai de cena.
+        if (current.id === CHIEF_OPERATOR_ID && input.status && input.status !== 'active') {
+          throw new SettingsValidationError('status: o operador-chefe fica sempre ativo. Para parar tudo, pause os outros ou desligue o assistente.');
+        }
+        const { version: _v, createdAt: _c, updatedAt: _u, ...kept } = current;
+        return store.save(
+          {
+            ...kept,
+            ...input,
+            id: current.id,
+            avatar: input.avatar ?? current.avatar,
+            status: input.status ?? current.status,
+            ...(updatedBy ? { updatedBy } : {}),
+          },
+          version,
+        );
       },
     },
 

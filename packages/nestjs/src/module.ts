@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { ModelConfigError, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
+import { ModelConfigError, OperatorConflictError, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
 import {
   createDolfinhos,
   CredentialValidationError,
@@ -104,6 +104,12 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
   knowledge?: KnowledgeStore;
   /** Memória de fatos (rotas `/dolfinhos/facts`). */
   facts?: FactStore;
+  /**
+   * Operadores (rotas `/dolfinhos/operators`): quem está no painel vê os
+   * ativos; quem administra cria, edita, pausa e ativa. Passe o mesmo ao
+   * `createOrchestrator({ operators: { store } })`.
+   */
+  operators?: OperatorStore;
   /** Provedores e modelos por empresa (`createModelRouter`): rotas `/dolfinhos/models`, só para quem administra. */
   models?: ModelRouter;
   /** Chaves de API por empresa (rotas `/dolfinhos/credentials`, só para quem administra). */
@@ -238,6 +244,7 @@ export class DolfinhosService implements OnApplicationBootstrap {
       ...(options.usage ? { usage: options.usage } : {}),
       ...(options.knowledge ? { knowledge: options.knowledge } : {}),
       ...(options.facts ? { facts: options.facts } : {}),
+      ...(options.operators ? { operators: options.operators } : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
       ...(options.models ? { models: options.models } : {}),
       ...(options.pricing ? { pricing: options.pricing } : {}),
@@ -248,7 +255,7 @@ export class DolfinhosService implements OnApplicationBootstrap {
       ...(options.onError ? { onError: options.onError } : {}),
     });
     if (options.migrate !== false) {
-      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.credentials?.store]) {
+      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.operators, options.credentials?.store]) {
         const migrate = (store as { migrate?: () => Promise<void> } | undefined)?.migrate;
         if (migrate) await migrate.call(store).catch((e: unknown) => options.onError?.(e));
       }
@@ -575,6 +582,30 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       if (!ctx) return json(res, 401, UNAUTHORIZED);
       if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
       json(res, 200, this.service.client.events());
+    }
+
+    /** Operadores da empresa: quem administra vê todos; os outros, só os ativos (para mostrar nome e rosto). */
+    @Get('operators')
+    async operatorsList(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      const all = await this.service.client.operators.list(this.service.client.tenantOf(ctx));
+      json(res, 200, this.service.canManage(ctx) ? all : all.filter((o) => o.status === 'active'));
+    }
+
+    /** Cria (sem `version`) ou edita (com a `version` lida). Ativar uma proposta é editar o `status`. */
+    @Post('operators')
+    async operatorsSave(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.operators.save(this.service.client.tenantOf(ctx), body, actorId(ctx)));
+      } catch (error) {
+        if (error instanceof SettingsValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        if (error instanceof OperatorConflictError) return json(res, 409, { error: { code: 'conflict', message: error.message } });
+        throw error;
+      }
     }
 
     /** Documentos da base de conhecimento. */

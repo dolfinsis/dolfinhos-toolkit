@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { createModelRouter, createInMemoryAdapter, createInMemoryAuditStore, createInMemoryCredentialStore, createInMemoryFactStore, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
+import { createModelRouter, createInMemoryOperatorStore, createInMemoryAdapter, createInMemoryAuditStore, createInMemoryCredentialStore, createInMemoryFactStore, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
 import { Body, type CanActivate, Controller, Delete, Get, type ExecutionContext, Injectable, Module, Param, Patch, Post, Query, Req, SetMetadata, Sse, UnauthorizedException } from '@nestjs/common';
 import { APP_GUARD, NestFactory, Reflector } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
@@ -100,6 +100,7 @@ const options: DolfinhosModuleOptions<Ctx> = {
   audit: createInMemoryAuditStore(),
   knowledge: createInMemoryKnowledgeStore(),
   facts: createInMemoryFactStore(),
+  operators: createInMemoryOperatorStore(),
   credentials: { store: credentialStore, providers: { deepseek: { label: 'DeepSeek', validate: async (v) => (v.endsWith('ok') ? true : 'Chave recusada pelo provedor.') } } },
   models: createModelRouter({
     providers: { deepseek: { label: 'DeepSeek', model: () => scriptedModel([]), listModels: async () => [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }] } },
@@ -236,6 +237,19 @@ describe('administração', () => {
     expect([...items.values()].find((i) => i.name === 'Banco')).toMatchObject({ createdBy: 'assistente' });
     const audit = await (await fetch(base + '/dolfinhos/audit?sessionId=bot:c1:m1', { headers: { authorization: 'Bearer ana:ADMIN' } })).json();
     expect(audit[0]).toMatchObject({ capability: 'items_create', decision: 'approved', decidedBy: { id: 'ana' } });
+  });
+
+  it('operadores: todos veem os ativos, só quem administra cria e edita', async () => {
+    const get = (user: string) => fetch(base + '/dolfinhos/operators', { headers: { authorization: `Bearer ${user}` } });
+    const created = await post('/dolfinhos/operators', { name: 'Cobrança', role: 'Financeiro', status: 'proposed', capabilities: [{ tags: ['financeiro'] }] });
+    expect(created.status).toBe(200);
+    expect(created.json).toMatchObject({ id: 'cobranca', status: 'proposed', createdBy: { id: 'ana' } });
+    expect((await (await get('ana:ADMIN')).json()).map((o: { id: string }) => o.id)).toEqual(['chefe', 'cobranca']);
+    expect((await (await get('bia:AGENT')).json()).map((o: { id: string }) => o.id)).toEqual(['chefe']);
+    expect((await fetch(base + '/dolfinhos/operators', { method: 'POST', headers: { authorization: 'Bearer bia:AGENT', 'content-type': 'application/json' }, body: '{}' })).status).toBe(403);
+    expect((await post('/dolfinhos/operators', { name: '' })).status).toBe(400);
+    expect((await post('/dolfinhos/operators', { id: 'cobranca', version: 1, name: 'Cobrança', role: 'Financeiro', status: 'active' })).json).toMatchObject({ status: 'active', version: 2 });
+    expect((await post('/dolfinhos/operators', { id: 'cobranca', version: 1, name: 'x', role: 'y' })).status).toBe(409);
   });
 
   it('base de conhecimento só para quem administra; cada pessoa vê e apaga a própria memória', async () => {
