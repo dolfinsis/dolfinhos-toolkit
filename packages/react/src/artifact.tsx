@@ -1,5 +1,5 @@
 import type { Artifact, ArtifactColumn, ArtifactValue } from '@dolfinhos/core/protocol';
-import { useId } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 /** Cores das séries; troque com `--dlf-series-1` a `--dlf-series-4`. */
 const SERIES = ['var(--dlf-series-1, #2563eb)', 'var(--dlf-series-2, #c2410c)', 'var(--dlf-series-3, #0f766e)', 'var(--dlf-series-4, #7c3aed)'];
@@ -58,7 +58,6 @@ function ArtifactTable({ artifact, locale }: { artifact: Artifact; locale: strin
   );
 }
 
-const W = 560;
 const H = 240;
 const PAD = { top: 12, right: 12, bottom: 40, left: 64 };
 
@@ -78,7 +77,7 @@ function compact(value: number, column: ArtifactColumn, locale: string) {
   }).format(value);
 }
 
-function Chart({ artifact, locale }: { artifact: Artifact; locale: string }) {
+function Chart({ artifact, locale, width: W }: { artifact: Artifact; locale: string; width: number }) {
   const { chart, rows, columns } = artifact;
   if (!chart) return null;
   const col = (key: string) => columns.find((c) => c.key === key) ?? { key, label: key };
@@ -122,9 +121,11 @@ function Chart({ artifact, locale }: { artifact: Artifact; locale: string }) {
   const step = plotW / Math.max(rows.length, 1);
   const ticks = Array.from({ length: Math.round(span / step0) + 1 }, (_, i) => min + i * step0);
   const yCol = col(chart.y[0]!);
-  const every = Math.ceil(rows.length / 8);
+  // Pula rótulos só quando não cabem (~6 px por letra no tamanho 10, até 12 letras).
+  const labelW = Math.min(Math.max(...labels.map((l) => l.length), 1), 12) * 6 + 10;
+  const every = Math.max(1, Math.ceil((rows.length * labelW) / plotW));
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto' }} aria-hidden="true">
+    <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ display: 'block', maxWidth: '100%', height: 'auto' }} aria-hidden="true">
       {ticks.map((t) => (
         <g key={t}>
           <line x1={PAD.left} x2={W - PAD.right} y1={y(t)} y2={y(t)} stroke="currentColor" strokeOpacity={0.15} />
@@ -177,14 +178,27 @@ function Chart({ artifact, locale }: { artifact: Artifact; locale: string }) {
  */
 export function ArtifactView({ artifact, locale = 'pt-BR', className }: { artifact: Artifact; locale?: string; className?: string }) {
   const id = useId();
+  const ref = useRef<HTMLElement>(null);
+  // O gráfico é desenhado na largura que tem (texto no tamanho real), não encolhido.
+  const [width, setWidth] = useState(560);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      const w = Math.round(entry?.contentRect.width ?? 0);
+      if (w > 0) setWidth(Math.min(Math.max(w, 280), 720));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   return (
-    <figure className={['dlf-artifact', className].filter(Boolean).join(' ')} aria-labelledby={`${id}-t`} style={{ margin: 0 }}>
+    <figure ref={ref} className={['dlf-artifact', className].filter(Boolean).join(' ')} aria-labelledby={`${id}-t`} style={{ margin: 0 }}>
       <figcaption id={`${id}-t`} style={{ fontWeight: 600, marginBottom: 8 }}>
         {artifact.title}
       </figcaption>
       {artifact.kind === 'chart' && artifact.chart ? (
         <>
-          <Chart artifact={artifact} locale={locale} />
+          <Chart artifact={artifact} locale={locale} width={width} />
           <details>
             <summary>Ver os dados ({artifact.rows.length})</summary>
             <ArtifactTable artifact={artifact} locale={locale} />
