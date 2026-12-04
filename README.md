@@ -15,7 +15,7 @@ A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a
 | `@dolfinhos/avatar` | Rosto dos operadores em SVG: forma arredondada em contorno, só com olhos, com expressões que seguem o que o agente está fazendo |
 | `@dolfinhos/providers` | DeepSeek, Claude e ChatGPT prontos: modelo com a chave da empresa, teste de chave e lista de modelos |
 | `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento, memória, memória de processos (`pgvector` opcional) e fila de trabalhos em Postgres |
-| `@dolfinhos/cli` | `dolfinhos init` e `dolfinhos generate` |
+| `@dolfinhos/cli` | `dolfinhos init`, `dolfinhos generate` e `dolfinhos eval` |
 
 Publicado no npm em `@dolfinhos/*`.
 
@@ -343,7 +343,27 @@ for (const m of adapter.parse(JSON.parse(rawBody))) {
 
 Cada empresa monta a própria agenda no Studio (aba Automações): "dias úteis às 8h, liste os chamados parados há 48h", com o operador que faz o trabalho. É um cron de 5 campos no fuso da empresa (padrão `America/Sao_Paulo`, com horário de verão onde houver), no máximo a cada 5 minutos. A tarefa roda como ator de serviço `schedule:<id>`, com as regras de sempre; o que pede aprovação vai para a caixa. O próximo horário entra na fila antes de rodar, horários perdidos com o sistema parado são pulados e uma tarefa agendada que falhou não é repetida, para não fazer duas vezes. Fora do Nest, rode `dolfinhos.startWorker()` ou chame `dolfinhos.runJobs()` de um cron.
 
+Marque uma tarefa da agenda como relatório (“Guardar o resultado como relatório”, ou `report: true`) e cada rodada fica guardada: o texto final e as tabelas e gráficos das consultas de análise. A aba Relatórios do Studio mostra os 30 últimos de cada tarefa (`GET /dolfinhos/reports`, quem administra). Para mandar por e-mail ou WhatsApp, use o gancho:
+
+```ts
+DolfinhosModule.forRoot({
+  reports: createPostgresReportStore({ client: pool }),
+  onReport: async (report, { moduleRef }) => moduleRef.get(MailService, { strict: false }).enviarRelatorio(report),
+});
+```
+
 Trabalhos da própria aplicação usam a mesma fila: `jobs: { sincronizar_erp: async (job) => ... }` e `queue.enqueue({ type: 'sincronizar_erp', ... })`.
+
+### Avaliações (`dolfinhos eval`)
+
+Uma conversa real vira teste de regressão. `eval record` grava o que a IA respondeu, o resultado de cada ação e o que aconteceu com cada uma (rodou, pediu aprovação, foi barrada). `eval run` repete os casos na aplicação de agora com as respostas gravadas: a IA não é chamada e nenhuma ação roda de verdade (só as da orquestração, como acionar um operador). O que muda é a aplicação: uma regra que passou a barrar, um parâmetro renomeado, uma ação que sumiu ou um operador sem permissão aparecem como diferença.
+
+```bash
+npx dolfinhos eval record --url http://localhost:3000/dolfinhos --token <admin> --session <id> --name "cancelar pedido pago"
+npx dolfinhos eval run --url http://localhost:3000/dolfinhos --token <admin>   # lê evals/*.json; sai com 1 se algo mudou
+```
+
+As rotas são `POST /dolfinhos/evals/record` e `POST /dolfinhos/evals/run` (quem administra; a repetição usa as regras da empresa de quem chama). No servidor: `dolfinhos.evals.record({ sessionId, name, ctx })` e `dolfinhos.evals.run({ evalCase, ctx })`; no core, `recordEval` e `runEval` funcionam sem servidor, direto num teste. As saídas das ações ficam no arquivo (chaves são tiradas e textos longos cortados): revise antes de versionar, pode haver dados de clientes. Casos grandes podem passar do limite de corpo do Nest (100 KB por padrão); aumente com `app.useBodyParser('json', { limit: '2mb' })`.
 
 ### Quadro de tarefas e missões
 
