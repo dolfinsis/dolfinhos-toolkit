@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useResource, useStudio, type ApprovalItem } from './api.js';
+import { useLive, useResource, useStudio, type ApprovalItem } from './api.js';
 import { Button, Empty, formatDateTime, Loading, Notice, Section, showValue } from './ui.js';
 
 export interface ApprovalsInboxProps {
@@ -15,6 +15,7 @@ export interface ApprovalsInboxProps {
 export function ApprovalsInbox({ refreshMs = 30_000, onDecided, onCount }: ApprovalsInboxProps) {
   const { client, labels, locale, navigate } = useStudio();
   const list = useResource(() => client.approvals(), [client]);
+  useLive('approvals.changed', list.reload);
   const [busy, setBusy] = useState<{ key: string; approved: boolean } | null>(null);
   const [message, setMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 

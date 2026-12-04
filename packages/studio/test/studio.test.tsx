@@ -88,6 +88,7 @@ function fakeServer() {
       version: 4,
     },
   ];
+  let live: ReadableStreamDefaultController<Uint8Array> | null = null;
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
   const fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     const u = new URL(String(url), 'http://app');
@@ -125,6 +126,17 @@ function fakeServer() {
       memory = [...memory.filter((m) => m.id !== saved.id), saved];
       return json(saved);
     }
+    if (path === '/stream') {
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            live = c;
+            c.enqueue(new TextEncoder().encode(': ok\n\n'));
+          },
+        }),
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
+    }
     if (path === '/board' && method === 'GET') return json(tasks);
     if (path === '/board' && method === 'POST') {
       const current = tasks.find((t) => t.id === body.id);
@@ -158,7 +170,10 @@ function fakeServer() {
     }
     return json({ error: { message: 'não encontrado' } }, 404);
   });
-  return { fetch: fetch as unknown as typeof globalThis.fetch, calls, settings: () => settings, tasks: () => tasks };
+  return { fetch: fetch as unknown as typeof globalThis.fetch, calls, settings: () => settings, tasks: () => tasks,
+    addTask: (task: BoardTask) => void (tasks = [...tasks, task]),
+    push: (type: string) => live!.enqueue(new TextEncoder().encode(`event: ${type}\ndata: {}\n\n`)),
+  };
 }
 
 const renderStudio = (server: ReturnType<typeof fakeServer>, props: Parameters<typeof DolfinhosStudio>[0] = {}) =>
@@ -216,6 +231,8 @@ describe('Dolfinhos Studio', () => {
     fireEvent.click(within(form).getByLabelText('Seixo'));
     fireEvent.click(within(form).getByLabelText('Violeta'));
     fireEvent.change(within(form).getByLabelText(/Nunca faça/), { target: { value: 'Nunca prometa prazo.\n\n  Nunca envie boleto.  ' } });
+    fireEvent.change(within(form).getByLabelText('Ações por vez'), { target: { value: '5' } });
+    fireEvent.change(within(form).getByLabelText('Custo máximo em 24 horas'), { target: { value: '2.5' } });
     expect(create.disabled).toBe(false);
     fireEvent.click(create);
     expect(await screen.findByText('Operador criado e ativo.')).toBeTruthy();
@@ -225,6 +242,8 @@ describe('Dolfinhos Studio', () => {
       avatar: { shape: 'pebble', color: '#7c3aed' },
       capabilities: [{ tags: ['chamados'], kinds: ['read'] }],
       restrictions: ['Nunca prometa prazo.', 'Nunca envie boleto.'],
+      // Em branco não vai: vale só o limite da empresa.
+      limits: { actionsPerRun: 5, dailyCost: 2.5 },
     });
     // Na lista, o rosto é decorativo: o nome já está escrito ao lado.
     expect(screen.getByText('· Atendimento N1')).toBeTruthy();
@@ -401,5 +420,16 @@ describe('Dolfinhos Studio', () => {
     await waitFor(() =>
       expect(server.tasks().find((t) => t.title === 'Conferir notas fiscais')).toMatchObject({ parentId: 't1', assignee: { type: 'user', id: 'bia@empresa.com' } }),
     );
+  });
+  it('quadro ao vivo: quando o servidor avisa que o quadro mudou, a tela recarrega sozinha', async () => {
+    const server = fakeServer();
+    renderStudio(server, { section: 'board' });
+    await screen.findByRole('heading', { name: 'Esperando uma pessoa (1)' });
+    await waitFor(() => expect(server.calls.some((c) => c.path === '/dolfinhos/stream')).toBe(true));
+    server.addTask({ ...server.tasks()[1]!, id: 't9', title: 'Ligar para a Padaria Sol', version: 1 });
+    server.push('approvals.changed'); // de outra tela: o quadro ignora
+    server.push('board.changed');
+    expect(await screen.findByRole('heading', { name: 'Esperando uma pessoa (2)' })).toBeTruthy();
+    expect(server.calls.filter((c) => c.path === '/dolfinhos/board?status=all')).toHaveLength(2);
   });
 });

@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { useResource, useStudio, type BoardTask, type TaskAssignee, type TaskDraft, type TaskStatus } from './api.js';
+import { useLive, useResource, useStudio, type BoardTask, type TaskAssignee, type TaskDraft, type TaskStatus } from './api.js';
 import { Badge, Button, Empty, Field, formatDateTime, Loading, Notice, Section } from './ui.js';
 
 const GROUPS: Array<{ status: TaskStatus; title: string; hint: string }> = [
@@ -42,6 +42,7 @@ export function TaskBoard() {
   const { client, locale } = useStudio();
   const ids = useId();
   const tasks = useResource(() => client.board(), [client]);
+  useLive('board.changed', tasks.reload);
   const operators = useResource(() => client.operators(), [client]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState<string | null>(null);

@@ -126,6 +126,8 @@ export interface Operator {
   avatar: AvatarSpec;
   capabilities: OperatorSelector[];
   restrictions: string[];
+  /** Freios de uso (sem eles, valem só os da empresa). */
+  limits?: { actionsPerRun?: number; callsPerMinute?: number; dailyCost?: number };
   status: OperatorStatus;
   createdBy: { type: 'user' | 'operator' | 'system'; id: string };
   reason?: string;
@@ -136,7 +138,7 @@ export interface Operator {
 }
 
 export type OperatorDraft = Pick<Operator, 'name' | 'role' | 'avatar' | 'capabilities' | 'restrictions'> &
-  Partial<Pick<Operator, 'id' | 'version' | 'description' | 'persona' | 'status'>>;
+  Partial<Pick<Operator, 'id' | 'version' | 'description' | 'persona' | 'status' | 'limits'>>;
 
 export interface EventInfo {
   name: string;
@@ -321,12 +323,68 @@ export function createStudioClient(options: StudioClientOptions = {}) {
     return data as T;
   }
 
+  // Avisos ao vivo (`/stream`): uma conexão só para todas as telas abertas.
+  const live = new Map<string, Set<() => void>>();
+  let liveAbort: AbortController | null = null;
+  const fireAll = () => live.forEach((set) => set.forEach((fn) => fn()));
+  async function listen(signal: AbortSignal) {
+    let wait = 2000;
+    let connectedBefore = false;
+    while (!signal.aborted) {
+      try {
+        const res = await doFetch(endpoint + '/stream', { headers: { accept: 'text/event-stream', ...(await options.headers?.()) }, signal });
+        // Sem a rota, sem permissão ou sem login: nada a ouvir.
+        if (res.status >= 400 && res.status < 500) return;
+        if (!res.ok || !res.body) throw new Error(String(res.status));
+        // Ao voltar de uma queda, avisos podem ter se perdido: recarrega tudo.
+        if (connectedBefore) fireAll();
+        connectedBefore = true;
+        wait = 2000;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let end: number;
+          while ((end = buffer.indexOf('\n\n')) >= 0) {
+            const type = /^event: (.+)$/m.exec(buffer.slice(0, end))?.[1];
+            buffer = buffer.slice(end + 2);
+            if (type) live.get(type)?.forEach((fn) => fn());
+          }
+        }
+      } catch {
+        if (signal.aborted) return;
+      }
+      await new Promise((r) => setTimeout(r, wait));
+      wait = Math.min(wait * 2, 30_000);
+    }
+  }
+
   const q = (params: Record<string, string | undefined>) => {
     const s = new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => !!e[1])).toString();
     return s ? `?${s}` : '';
   };
 
   return {
+    /** Chama `listener` quando chega o aviso `type` (ex.: `board.changed`). Devolve a função que cancela. */
+    live(type: string, listener: () => void) {
+      const set = live.get(type) ?? new Set();
+      live.set(type, set.add(listener));
+      if (!liveAbort) {
+        liveAbort = new AbortController();
+        void listen(liveAbort.signal);
+      }
+      return () => {
+        set.delete(listener);
+        if (!set.size) live.delete(type);
+        if (!live.size) {
+          liveAbort?.abort();
+          liveAbort = null;
+        }
+      };
+    },
     settings: () => request<Settings>('GET', '/settings'),
     saveSettings: (settings: Settings) => {
       const { updatedAt: _a, updatedBy: _b, ...rest } = settings;
@@ -404,6 +462,25 @@ export function useStudio() {
 }
 
 /** Carrega um recurso e recarrega sob demanda; ignora respostas de pedidos antigos. */
+/** Recarrega quando chega o aviso (de qualquer instância do servidor). */
+export function useLive(type: string, reload: () => unknown) {
+  const { client } = useStudio();
+  const latest = useRef(reload);
+  latest.current = reload;
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Vários avisos seguidos viram uma recarga só.
+    const stop = client.live(type, () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void latest.current(), 250);
+    });
+    return () => {
+      clearTimeout(timer);
+      stop();
+    };
+  }, [client, type]);
+}
+
 export function useResource<T>(load: () => Promise<T>, deps: unknown[]) {
   const [state, setState] = useState<{ data: T | null; error: string | null; loading: boolean }>({ data: null, error: null, loading: true });
   const seq = useRef(0);

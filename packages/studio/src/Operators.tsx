@@ -55,7 +55,12 @@ interface Draft {
   kinds: Kind[];
   advanced: OperatorSelector[] | null;
   restrictions: string;
+  /** Campos de número como texto (vazio = sem limite). */
+  limits: { actionsPerRun: string; callsPerMinute: string; dailyCost: string };
 }
+
+const NO_LIMITS = { actionsPerRun: '', callsPerMinute: '', dailyCost: '' };
+const limitText = (n: number | undefined) => (n === undefined ? '' : String(n));
 
 /** A tela edita um seletor simples (etiquetas + tipos); outro formato fica como está até alguém mexer nas áreas. */
 function toDraft(op: Operator): Draft {
@@ -73,6 +78,7 @@ function toDraft(op: Operator): Draft {
     kinds: simple ? (only?.kinds ?? []) : [],
     advanced: simple ? null : op.capabilities,
     restrictions: op.restrictions.join('\n'),
+    limits: { actionsPerRun: limitText(op.limits?.actionsPerRun), callsPerMinute: limitText(op.limits?.callsPerMinute), dailyCost: limitText(op.limits?.dailyCost) },
   };
 }
 
@@ -91,6 +97,12 @@ function fromDraft(d: Draft): OperatorDraft {
       .split('\n')
       .map((r) => r.trim())
       .filter(Boolean),
+    // Sempre manda o objeto: vazio tira os limites que existiam.
+    limits: Object.fromEntries(
+      Object.entries(d.limits)
+        .map(([k, v]) => [k, Number(v.replace(',', '.'))] as const)
+        .filter(([, v]) => Number.isFinite(v) && v > 0),
+    ),
   };
 }
 
@@ -104,6 +116,7 @@ const blank = (n: number): Draft => ({
   kinds: ['read'],
   advanced: null,
   restrictions: '',
+  limits: NO_LIMITS,
 });
 
 /** A equipe de operadores da empresa: quem é cada um, o que pode fazer e o que nunca faz. */
@@ -403,6 +416,35 @@ function OperatorForm({
           onChange={(e) => set({ restrictions: e.target.value })}
         />
       </Field>
+
+      {!chief && (
+        <fieldset className="dlf-field" style={{ border: 0, padding: 0, margin: 0 }}>
+          <legend className="dlf-label">Limites (opcional)</legend>
+          <p className="dlf-muted">Freios para um operador que trabalha sozinho. Em branco, valem só os limites da empresa.</p>
+          <div className="dlf-row">
+            {(
+              [
+                ['actionsPerRun', 'Ações por vez', 'Alterações (não consultas) cada vez que é acionado.', '1'],
+                ['callsPerMinute', 'Chamadas à IA por minuto', 'Somando todas as conversas.', '1'],
+                ['dailyCost', 'Custo máximo em 24 horas', 'Na moeda da tabela de preços.', '0.01'],
+              ] as const
+            ).map(([key, label, hint, step]) => (
+              <Field key={key} label={label} hint={hint} htmlFor={`${ids}-${key}`}>
+                <input
+                  id={`${ids}-${key}`}
+                  className="dlf-input"
+                  type="number"
+                  inputMode="decimal"
+                  min={step}
+                  step={step}
+                  value={draft.limits[key]}
+                  onChange={(e) => set({ limits: { ...draft.limits, [key]: e.target.value } })}
+                />
+              </Field>
+            ))}
+          </div>
+        </fieldset>
+      )}
 
       {noAreas && <Notice>Escolha pelo menos uma área: sem ela o operador não tem nenhuma ação para usar.</Notice>}
       <div className="dlf-actions">
