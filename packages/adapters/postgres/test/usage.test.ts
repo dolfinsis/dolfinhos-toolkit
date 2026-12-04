@@ -48,5 +48,11 @@ describe.skipIf(!url)('uso no Postgres (real)', () => {
     const expected = summarizeUsage(records.filter((r) => r.tenantId === 't1' && r.at >= query.from && r.at < query.to));
     expect(fromDb).toEqual(expected);
     expect(fromDb.total).toMatchObject({ runs: 3, calls: 6, cost: 1.75, unpricedCalls: 2 });
+
+    // Uso de um operador, para os limites dele.
+    await store.append([rec({ runId: 'r6', operatorId: 'marina', cost: 0.3, calls: 4 })]);
+    expect(await store.totalCost!({ ...query, operatorId: 'marina' })).toBeCloseTo(0.3);
+    expect((await store.summary({ ...query, operatorId: 'marina' })).total.calls).toBe(4);
+    expect(await store.totalCost!({ ...query, operatorId: 'outro' })).toBe(0);
   });
 });
