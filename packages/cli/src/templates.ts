@@ -1,9 +1,10 @@
-export const NEST_CONFIG_TEMPLATE = `import { createOrchestrator, knowledgeTool, memoryPrompt, rememberTool, type FactSubjects } from '@dolfinhos/core';
+export const NEST_CONFIG_TEMPLATE = `import { createOrchestrator, knowledgeTool, memoryPrompt, processMemoryPrompt, processMemoryTools, rememberTool, type FactSubjects, type MemoryScopes } from '@dolfinhos/core';
 import {
   createPostgresAdapter,
   createPostgresAuditStore,
   createPostgresFactStore,
   createPostgresKnowledgeStore,
+  createPostgresMemoryItemStore,
   createPostgresSettingsStore,
   createPostgresUsageStore,
 } from '@dolfinhos/db-postgres';
@@ -14,9 +15,12 @@ import pg from 'pg';
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 4 });
 const knowledge = createPostgresKnowledgeStore({ client: pool });
 const facts = createPostgresFactStore({ client: pool });
+// Procedimentos, restrições, preferências e histórico que a equipe aprova no Studio.
+const memoryItems = createPostgresMemoryItemStore({ client: pool });
 
 // Sobre quem o assistente guarda memória: aqui, a própria pessoa (preferências de trabalho).
 const subjects: FactSubjects<any> = ({ ctx }) => (ctx.userId ? { eu: { type: 'user', id: String(ctx.userId) } } : {});
+const scopes: MemoryScopes<any> = ({ ctx }) => (ctx.userId ? { voce: { type: 'user', id: String(ctx.userId) } } : {});
 
 /**
  * Configuração do Dolfinhos. As capacidades vêm das rotas da aplicação;
@@ -45,10 +49,14 @@ export const dolfinhosConfig: DolfinhosModuleOptions = {
         ...capabilities,
         knowledgeTool({ store: knowledge, audience: 'internal' }),
         rememberTool({ store: facts, subjects }),
+        ...processMemoryTools({ store: memoryItems, scopes }),
       ],
       orchestratorCapabilities: [{ kinds: ['read'] }, { names: ['lembrar'] }],
       model: openai('gpt-4.1-mini'),
-      instructions: 'Você ajuda o usuário a usar a aplicação. Use as ferramentas para consultar e agir; não invente dados.',
+      // Vale para o orquestrador e para cada operador acionado: restrições, preferências e procedimentos aprovados.
+      instructions: async ({ ctx, screen }) =>
+        'Você ajuda o usuário a usar a aplicação. Use as ferramentas para consultar e agir; não invente dados.' +
+        (await processMemoryPrompt({ store: memoryItems, ctx, screen, scopes })),
       systemPrompt: ({ ctx, screen }) => memoryPrompt({ store: facts, ctx, screen, subjects }),
     }),
 
@@ -63,6 +71,9 @@ export const dolfinhosConfig: DolfinhosModuleOptions = {
   audit: createPostgresAuditStore({ client: pool }),
   knowledge,
   facts,
+  memoryItems,
+  // Resumo do que cada pessoa fez com a IA, consultado quando o assunto volta.
+  episodes: true,
   usage: createPostgresUsageStore({ client: pool }),
   // Preço por milhão de tokens, para a tela de custos e o limite mensal de cada empresa. Confira no seu provedor.
   pricing: { currency: 'USD', models: { 'gpt-4.1-mini': { input: 0.4, output: 1.6 } } },

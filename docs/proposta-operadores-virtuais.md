@@ -1,6 +1,6 @@
 # Proposta: operadores virtuais
 
-Rascunho para discussão, de 04/12/2026. A fase E está implementada na branch `feat/operadores`; o resto ainda não.
+Rascunho para discussão, de 04/12/2026. As fases E, F e G estão implementadas na branch `feat/operadores`; o resto ainda não.
 
 ## A ideia em uma frase
 
@@ -116,6 +116,8 @@ Prioridade de conectores, do que mais destrava para o que menos:
 - **Escopos:** operador, pessoa, cliente e empresa, com a mesma separação de público (`internal`/`all`) da base de conhecimento.
 - **Busca híbrida:** full-text (já existe) + `pgvector` **opcional**. Sem a extensão, continua funcionando só com full-text.
 - **Higiene:** validade, consolidação de duplicados e revisão no Studio.
+
+> **Situação (04/12/2026):** implementada. Core: `processMemoryTools` (`consultar_memoria`, `propor_memoria`), `processMemoryPrompt` e `restrictionRules`; servidor e NestJS: rotas `/dolfinhos/memory-items`, restrições como `deny` em toda execução e episódios em `episodes`; Postgres: `createPostgresMemoryItemStore` com `pgvector` opcional; Studio: aba Memória com revisão de propostas. Os episódios são montados sem chamar o modelo (pedido, ações feitas e resposta).
 
 ### Fase H: proatividade e escala
 

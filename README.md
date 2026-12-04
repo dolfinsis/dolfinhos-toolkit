@@ -14,7 +14,7 @@ A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a
 | `@dolfinhos/connectors` | Conectores: internet com proteção SSRF, APIs com OpenAPI, servidores MCP externos, WhatsApp (API oficial e Evolution API) e e-mail (SMTP e IMAP) e OAuth2 por empresa |
 | `@dolfinhos/avatar` | Rosto dos operadores em SVG: forma arredondada em contorno, só com olhos, com expressões que seguem o que o agente está fazendo |
 | `@dolfinhos/providers` | DeepSeek, Claude e ChatGPT prontos: modelo com a chave da empresa, teste de chave e lista de modelos |
-| `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento e memória em Postgres |
+| `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento, memória e memória de processos em Postgres (`pgvector` opcional) |
 | `@dolfinhos/cli` | `dolfinhos init` e `dolfinhos generate` |
 
 Publicado no npm em `@dolfinhos/*`.
@@ -295,6 +295,35 @@ No painel, peça aprovação para gravar (o padrão: `lembrar` é `create`); o p
 
 Num bot, só lembre do cliente quando o canal prova quem ele é (WhatsApp, e-mail): no chat de um site qualquer um digita o e-mail de outra pessoa. Cada pessoa vê e apaga os próprios fatos (`GET/DELETE /dolfinhos/facts`); quem administra vê todos. São guardados os 50 mais recentes por pessoa.
 
+### Memória de processos
+
+O que a equipe quer que os operadores sigam, além dos fatos sobre pessoas. São quatro tipos, cada um valendo para a empresa toda, um operador, uma pessoa ou um cliente:
+
+| Tipo | Exemplo | Quem grava | Como vira comportamento |
+|---|---|---|---|
+| Procedimento | "Reembolso: conferir NF → abrir chamado → avisar o financeiro" | O operador propõe depois de uma tarefa de vários passos; uma pessoa aprova | `consultar_memoria` antes de planejar; vira plano sugerido |
+| Restrição | "Nunca enviar boleto por WhatsApp" | Uma pessoa, ou o operador propõe depois de uma recusa | Instruções de todos os operadores e, com bloqueio, regra `deny` garantida |
+| Preferência | "Bia quer resumo em tópicos" | Uma pessoa, ou ela mesma pelo assistente (vale na hora) | Instruções |
+| Episódio | "Pedido: marque o 9 como entregue. Feito: Atualizar pedido" | Sozinho, ao fim de cada execução que alterou algo | `consultar_memoria` quando o assunto volta |
+
+```ts
+const memoryItems = createPostgresMemoryItemStore({ client: pool });
+const scopes: MemoryScopes<Ctx> = ({ ctx }) => ({ voce: { type: 'user', id: ctx.userId } });
+
+createOrchestrator({
+  capabilities: [...capabilities, ...processMemoryTools({ store: memoryItems, scopes })],
+  // Nas instruções comuns, chega também a cada operador acionado.
+  instructions: async ({ ctx, screen }) => 'Você ajuda...' + (await processMemoryPrompt({ store: memoryItems, ctx, screen, scopes })),
+  operators: { store: operators, memory: memoryItems }, // a memória de cada operador vai só para ele
+});
+
+DolfinhosModule.forRoot({ memoryItems, episodes: true /* ou ({ meta }) => ({ scope: { type: 'contact', id: ... } }) */ });
+```
+
+O que um operador propõe fica esperando revisão na aba Memória do Studio (até 30 por empresa), onde quem administra aprova, edita, recusa, define validade e escolhe a ação que uma restrição bloqueia. Uma memória quase igual a outra do mesmo tipo e escopo atualiza a existente em vez de duplicar, e uma proposta nunca rebaixa algo já aprovado. Episódios são resumos montados do pedido, das ações feitas e da resposta, sem chamar o modelo de novo; ficam os 100 mais recentes por escopo. O bot de cliente só vê o que estiver marcado para ele (`audience: 'all'`).
+
+A busca no Postgres usa o full-text em português. Para buscar também por significado, passe `embeddings: { dimensions, embed }`: a tabela ganha a coluna do `pgvector` e a busca soma as duas notas. Sem isso, nenhuma extensão é necessária.
+
 ### Uso e custos
 
 Cada execução registra tokens por modelo (inclusive os lidos do cache). Com uma tabela de preços, vira custo, e cada empresa pode ter um limite mensal: ao chegar nele, as execuções param antes de chamar o modelo, sem consumir aprovações pendentes.
@@ -496,7 +525,8 @@ O primeiro compila, testa e simula a publicação; o segundo publica de verdade.
 - **Fase D (feita):** base de conhecimento, memória de longo prazo, uso e custos com limite mensal, Studio de administração e pacotes prontos para o npm.
 - **Fase E (feita):** operadores cadastrados por empresa, com rosto, função e restrições; o chefe aciona e propõe operadores; aba Operadores no Studio.
 - **Fase F (feita):** `@dolfinhos/connectors` com internet protegida contra SSRF, importador OpenAPI, cliente MCP, WhatsApp (API oficial e Evolution API), e-mail (envio por SMTP, leitura e resposta por IMAP) e OAuth2 por empresa com renovação automática (Google, Microsoft e outros).
-- **Próximas:** memória de processos, agenda e fila, análise, e o modo servidor separado para backends Java. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
+- **Fase G (feita):** memória de processos: procedimentos, restrições (com bloqueio garantido), preferências e episódios automáticos, por empresa, operador, pessoa ou cliente, com revisão no Studio e `pgvector` opcional.
+- **Próximas:** agenda e fila, análise, e o modo servidor separado para backends Java. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
 
 ## Licença
 
