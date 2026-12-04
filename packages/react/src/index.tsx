@@ -12,7 +12,10 @@ import {
 } from '@dolfinhos/core/protocol';
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
 
+export { ArtifactView, formatArtifactValue } from './artifact.js';
 export type {
+  Artifact,
+  ArtifactColumn,
   ChatState,
   DolfinhosEvent,
   PendingApprovalView,
