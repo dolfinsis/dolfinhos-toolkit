@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DolfinhosStudio, StudioProvider, type ApprovalItem, type Operator, type Settings } from '../src/index.js';
+import { DolfinhosStudio, StudioProvider, type ApprovalItem, type MemoryItem, type Operator, type Settings } from '../src/index.js';
 
 afterEach(cleanup);
 
@@ -39,6 +39,22 @@ function fakeServer() {
     op('cobranca', { name: 'Cobrança', role: 'Financeiro', status: 'proposed', reason: 'Segunda via toda semana.', capabilities: [{ tags: ['financeiro'] }] }),
   ];
   let chosen: { provider: string; models: Record<string, string> } | null = null;
+  let memory: MemoryItem[] = [
+    {
+      id: 'm1',
+      kind: 'procedure',
+      scope: { type: 'tenant', id: '' },
+      audience: 'internal',
+      title: 'Segunda via de boleto',
+      text: 'Conferir o CPF\nGerar a segunda via\nEnviar por e-mail',
+      status: 'proposed',
+      expiresAt: null,
+      reason: 'Pedem toda semana.',
+      createdAt: '2026-12-01T18:00:00.000Z',
+      updatedAt: '2026-12-01T18:00:00.000Z',
+      createdBy: { type: 'operator', id: 'cobranca' },
+    },
+  ];
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
   const fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     const u = new URL(String(url), 'http://app');
@@ -69,6 +85,13 @@ function fakeServer() {
       operators = [...operators.filter((o) => o.id !== saved.id), saved];
       return json(saved);
     }
+    if (path === '/memory-items' && method === 'GET') return json(memory);
+    if (path === '/memory-items' && method === 'POST') {
+      const saved = { ...memory.find((m) => m.id === body.id), ...body, id: body.id ?? `m${memory.length + 1}`, updatedAt: '2026-12-02T10:00:00.000Z', createdAt: '2026-12-02T10:00:00.000Z', createdBy: null };
+      memory = [...memory.filter((m) => m.id !== saved.id), saved];
+      return json(saved);
+    }
+    if (path === '/facts') return json([]);
     if (path === '/events') return json([{ name: 'card.created', description: 'Um negócio foi criado' }]);
     if (path === '/models' && method === 'GET') {
       return json({
@@ -161,6 +184,40 @@ describe('Dolfinhos Studio', () => {
     });
     // Na lista, o rosto é decorativo: o nome já está escrito ao lado.
     expect(screen.getByText('· Atendimento N1')).toBeTruthy();
+  });
+
+  it('memória: aprova a proposta de um operador e cria uma restrição que bloqueia uma ação', async () => {
+    const server = fakeServer();
+    renderStudio(server, { defaultSection: 'memory' });
+    expect(await screen.findByText('Por quê: Pedem toda semana.')).toBeTruthy();
+    expect(screen.getByText('Para revisar (1)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Aprovar' }));
+    expect(await screen.findByText('“Segunda via de boleto” aprovada. Os operadores já seguem.')).toBeTruthy();
+    expect(server.calls.find((c) => c.method === 'POST')!.body).toMatchObject({ id: 'm1', status: 'active' });
+    expect(screen.queryByText(/Para revisar/)).toBeNull();
+    expect(screen.getByText('Segunda via de boleto')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Nova memória' }));
+    const form = screen.getByRole('form', { name: 'Nova memória' });
+    fireEvent.change(within(form).getByLabelText('Tipo'), { target: { value: 'restriction' } });
+    fireEvent.change(within(form).getByLabelText('Título'), { target: { value: 'Exclusões' } });
+    fireEvent.change(within(form).getByLabelText('Texto'), { target: { value: 'Nunca excluir negócios: arquive.' } });
+    // Só ações que alteram algo podem ser bloqueadas.
+    const block = (await within(form).findByLabelText(/Bloquear de verdade/)) as HTMLSelectElement;
+    await waitFor(() => expect([...block.options].map((o) => o.textContent)).toEqual(['Não bloquear nenhuma ação', 'Excluir negócio']));
+    fireEvent.change(block, { target: { value: 'cards_remove' } });
+    fireEvent.change(within(form).getByLabelText('Vale até (opcional)'), { target: { value: '2027-01-31' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Salvar' }));
+    expect(await screen.findByText('Memória criada. Vale a partir da próxima mensagem.')).toBeTruthy();
+    expect(server.calls.at(-2)!.body).toMatchObject({
+      kind: 'restriction',
+      scope: { type: 'tenant', id: '' },
+      title: 'Exclusões',
+      status: 'active',
+      deny: { capability: 'cards_remove' },
+      expiresAt: new Date('2027-01-31T23:59:59').toISOString(),
+    });
+    expect(screen.getByText('Bloqueia Excluir negócio')).toBeTruthy();
   });
 
   it('nova regra e limite de gasto são gravados sem apagar as automações', async () => {

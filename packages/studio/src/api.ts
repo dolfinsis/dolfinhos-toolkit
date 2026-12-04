@@ -183,6 +183,30 @@ export interface Fact {
   createdBy: Actor | null;
 }
 
+export type MemoryKind = 'procedure' | 'restriction' | 'preference' | 'episode';
+
+/** Procedimento, restrição, preferência ou episódio da memória da equipe. */
+export interface MemoryItem {
+  id: string;
+  kind: MemoryKind;
+  /** `tenant` (id vazio) é a empresa toda; ou `operator`, `user`, `contact`. */
+  scope: { type: string; id: string; label?: string };
+  audience: Audience;
+  title: string;
+  text: string;
+  status: 'proposed' | 'active';
+  /** Só restrições da empresa: o que fica bloqueado de verdade. */
+  deny?: { capability?: string | string[]; tag?: string | string[]; kind?: Kind | Kind[]; channel?: string | string[] };
+  expiresAt: string | null;
+  reason?: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: { type: string; id: string; name?: string } | null;
+  reviewedBy?: string;
+}
+
+export type MemoryItemDraft = Partial<Pick<MemoryItem, 'id' | 'scope' | 'status' | 'deny' | 'reason'>> & Pick<MemoryItem, 'kind' | 'title' | 'text' | 'audience' | 'expiresAt'>;
+
 /** Provedor de IA e se a empresa já cadastrou a chave (só o final dela vem do servidor). */
 export interface ProviderCredential {
   name: string;
@@ -283,6 +307,11 @@ export function createStudioClient(options: StudioClientOptions = {}) {
     factSubjects: (type?: string) => request<Array<FactSubject & { count: number; lastAt: string }>>('GET', `/facts${q({ type })}`),
     facts: (subject: Pick<FactSubject, 'type' | 'id'>) => request<Fact[]>('GET', `/facts${q({ type: subject.type, id: subject.id })}`),
     forget: (id: string) => request<{ ok: true }>('DELETE', `/facts/${encodeURIComponent(id)}`),
+    memoryItems: (filter: { kind?: MemoryKind; status?: 'proposed' | 'active'; mine?: boolean } = {}) =>
+      request<MemoryItem[]>('GET', `/memory-items${q({ kind: filter.kind, status: filter.status, mine: filter.mine ? '1' : undefined })}`),
+    /** Cria (sem `id`), edita ou aprova (`status: 'active'`). */
+    saveMemoryItem: (item: MemoryItemDraft) => request<MemoryItem>('POST', '/memory-items', item),
+    removeMemoryItem: (id: string) => request<{ ok: true }>('DELETE', `/memory-items/${encodeURIComponent(id)}`),
     credentials: () => request<ProviderCredential[]>('GET', '/credentials'),
     saveCredential: (name: string, value: string) => request<ProviderCredential>('PUT', `/credentials/${encodeURIComponent(name)}`, { value }),
     removeCredential: (name: string) => request<{ ok: true }>('DELETE', `/credentials/${encodeURIComponent(name)}`),

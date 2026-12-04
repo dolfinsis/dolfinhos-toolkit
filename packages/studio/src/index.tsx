@@ -37,6 +37,7 @@ export { ModelSettings, ProviderKeys } from './Keys.js';
 export { KnowledgeBase } from './Knowledge.js';
 export { MemoryBrowser, MyMemory } from './Memory.js';
 export { OperatorsTeam } from './Operators.js';
+export { TeamMemory } from './TeamMemory.js';
 export { DolfinhosStudio } from './Studio.js';
 export type { DolfinhosStudioProps, StudioSection } from './Studio.js';
 export { UsageReport } from './Usage.js';

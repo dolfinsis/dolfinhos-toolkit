@@ -7,6 +7,7 @@ import { ModelSettings } from './Keys.js';
 import { KnowledgeBase } from './Knowledge.js';
 import { MemoryBrowser } from './Memory.js';
 import { OperatorsTeam } from './Operators.js';
+import { TeamMemory } from './TeamMemory.js';
 import { Tabs } from './ui.js';
 import { UsageReport } from './Usage.js';
 
@@ -59,7 +60,12 @@ export function DolfinhosStudio({ sections, section, defaultSection, onSectionCh
     behavior: () => <BehaviorSettings currency={currency ?? null} />,
     automations: () => <AutomationsEditor />,
     knowledge: () => <KnowledgeBase />,
-    memory: () => <MemoryBrowser />,
+    memory: () => (
+      <div className="dlf-stack">
+        <TeamMemory />
+        <MemoryBrowser />
+      </div>
+    ),
     usage: () => <UsageReport />,
     keys: () => <ModelSettings />,
     audit: () => <AuditLog />,
