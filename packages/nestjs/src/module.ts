@@ -1,12 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { ModelConfigError, OperatorConflictError, TaskConflictError, type TaskStore, type EventBus, type TelemetryTracer, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
+import { ModelConfigError, OperatorConflictError, TaskConflictError, type TaskStore, type EventBus, type TelemetryTracer, type ReportStore, type ScheduledReport, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
 import {
   createDolfinhos,
   CredentialValidationError,
   sendNodeMcpResponse,
   sendNodeResponse,
   SettingsValidationError,
+  EvalInputError,
   type Dolfinhos,
   type DolfinhosMcpOptions,
   type McpServer,
@@ -128,6 +129,10 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
    * processo. Com várias instâncias, `createPostgresEventBus({ client: pool })`.
    */
   bus?: EventBus;
+  /** Relatórios da agenda (rota `GET /dolfinhos/reports`). */
+  reports?: ReportStore;
+  /** Chamado a cada relatório guardado (ex.: pegar o serviço de e-mail com `moduleRef` e mandar). */
+  onReport?: (report: ScheduledReport, args: { moduleRef: ModuleRef }) => void | Promise<void>;
   /** Tracer do OpenTelemetry (`trace.getTracer('dolfinhos')`): spans das execuções e das ferramentas. */
   tracer?: TelemetryTracer;
   /**
@@ -284,6 +289,8 @@ export class DolfinhosService implements OnApplicationBootstrap, OnApplicationSh
       ...(options.board ? { board: options.board } : {}),
       ...(options.bus ? { bus: options.bus } : {}),
       ...(options.tracer ? { tracer: options.tracer } : {}),
+      ...(options.reports ? { reports: options.reports } : {}),
+      ...(options.onReport ? { onReport: (report: ScheduledReport) => options.onReport!(report, { moduleRef }) } : {}),
       ...(options.episodes ? { episodes: options.episodes } : {}),
       ...(options.operators ? { operators: options.operators } : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
@@ -296,7 +303,7 @@ export class DolfinhosService implements OnApplicationBootstrap, OnApplicationSh
       ...(options.onError ? { onError: options.onError } : {}),
     });
     if (options.migrate !== false) {
-      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.memoryItems, options.queue, options.board, options.operators, options.credentials?.store]) {
+      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.memoryItems, options.queue, options.board, options.reports, options.operators, options.credentials?.store]) {
         const migrate = (store as { migrate?: () => Promise<void> } | undefined)?.migrate;
         if (migrate) await migrate.call(store).catch((e: unknown) => options.onError?.(e));
       }
@@ -703,7 +710,23 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       json(res, 200, this.service.canManage(ctx) ? all : all.filter((o) => o.status === 'active'));
     }
 
-    /** Cria (sem `version`) ou edita (com a `version` lida). Ativar uma proposta é editar o `status`. */
+    /** Relatórios da agenda, mais recentes primeiro (`schedule` filtra por tarefa). */
+    @Get('reports')
+    async reportsList(@Req() req: any, @Res() res: unknown, @Query('schedule') schedule?: string, @Query('limit') limit?: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(
+        res,
+        200,
+        await this.service.client.reports.list({
+          tenantId: this.service.client.tenantOf(ctx),
+          ...(schedule ? { scheduleId: schedule.slice(0, 60) } : {}),
+          ...(limit ? { limit: Number(limit) } : {}),
+        }),
+      );
+    }
+
     /** Painel dos operadores no período. Padrão: os últimos 30 dias. */
     @Get('operators/stats')
     async operatorsStats(@Req() req: any, @Res() res: unknown, @Query('from') from?: string, @Query('to') to?: string) {
@@ -724,6 +747,38 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       );
     }
 
+    /**
+     * Grava uma conversa da empresa como caso de avaliação (`dolfinhos eval record`).
+     * As saídas das ferramentas vão no caso: revise antes de versionar.
+     */
+    @Post('evals/record')
+    async evalsRecord(@Req() req: any, @Res() res: unknown, @Body() body: { sessionId?: unknown; name?: unknown } | undefined) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.slice(0, 128) : '';
+      if (!sessionId) return json(res, 400, { error: { code: 'bad_request', message: 'Informe `sessionId`.' } });
+      const name = typeof body?.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 200) : sessionId;
+      const evalCase = await this.service.client.evals.record({ sessionId, name, ctx });
+      if (!evalCase) return json(res, 404, { error: { code: 'session_not_found', message: 'Sessão não encontrada.' } });
+      json(res, 200, evalCase);
+    }
+
+    /** Repete um caso com as regras e ferramentas de agora, sem chamar a IA nem rodar nada da aplicação. */
+    @Post('evals/run')
+    async evalsRun(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.evals.run({ evalCase: body, ctx }));
+      } catch (error) {
+        if (error instanceof EvalInputError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    /** Cria (sem `version`) ou edita (com a `version` lida). Ativar uma proposta é editar o `status`. */
     @Post('operators')
     async operatorsSave(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
       const ctx = await this.service.contextFromRequest(req);

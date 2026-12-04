@@ -261,7 +261,16 @@ describe('administração', () => {
     expect((await fetch(base + '/dolfinhos/operators/stats', { headers: { authorization: 'Bearer bia:AGENT' } })).status).toBe(403);
     expect((await fetch(base + '/dolfinhos/operators/stats?from=ontem', { headers: { authorization: 'Bearer ana:ADMIN' } })).status).toBe(400);
     const stats = await (await fetch(base + '/dolfinhos/operators/stats', { headers: { authorization: 'Bearer ana:ADMIN' } })).json();
+    expect((await fetch(base + '/dolfinhos/reports', { headers: { authorization: 'Bearer bia:AGENT' } })).status).toBe(403);
+    expect(await (await fetch(base + '/dolfinhos/reports?schedule=vendas&limit=5', { headers: { authorization: 'Bearer ana:ADMIN' } })).json()).toEqual([]);
     expect(stats.operators.find((o: { operatorId: string }) => o.operatorId === 'cobranca')).toMatchObject({ actions: 0, tasksDone: 0, avgTaskMs: null, usage: { cost: 0 } });
+
+    expect((await fetch(base + '/dolfinhos/evals/run', { method: 'POST', headers: { authorization: 'Bearer bia:AGENT', 'content-type': 'application/json' }, body: '{}' })).status).toBe(403);
+    expect((await post('/dolfinhos/evals/run', { version: 9 })).status).toBe(400);
+    expect((await post('/dolfinhos/evals/record', {})).status).toBe(400);
+    expect((await post('/dolfinhos/evals/record', { sessionId: 'nao-existe' })).status).toBe(404);
+    const evalCase = { version: 1, name: 'oi', recordedAt: '2026-12-01T00:00:00.000Z', messages: ['oi'], steps: [{ text: 'Olá!', toolCalls: [] }], results: {}, expected: [] };
+    expect((await post('/dolfinhos/evals/run', evalCase)).json).toMatchObject({ name: 'oi', passed: true, differences: [] });
   });
 
   it('base de conhecimento só para quem administra; cada pessoa vê e apaga a própria memória', async () => {
