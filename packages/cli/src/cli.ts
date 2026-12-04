@@ -1,7 +1,8 @@
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { nextRoutes, openApiFromRoutes, type RouteOverride } from '@dolfinhos/connectors';
 import { caseFileName, recordEval, runEvals, type EvalCaseFile } from './eval.js';
 import { checkCatalog, generate } from './generate.js';
 import { NEST_CONFIG_TEMPLATE } from './templates.js';
@@ -32,6 +33,13 @@ Uso:
       de verdade, e mostra o que mudou (regra que passou a barrar, parâmetro
       que mudou, ação que sumiu). Sai com código 1 se algum caso mudou: use
       no CI depois de mexer em regras, ferramentas ou operadores.
+
+  dolfinhos openapi --next app [--name "Minha aplicação"] [--server https://app.suaempresa.com.br] [--routes dolfinhos.routes.json] [--out dolfinhos-openapi.json]
+      Next.js (App Router): lê os app/**/route.ts e escreve a especificação
+      OpenAPI que o servidor separado do Dolfinhos usa (APP_OPENAPI_URL).
+      Ajustes por rota no arquivo de --routes: { "POST /api/pedidos/:id/cancelar":
+      { "summary": "Cancelar pedido", "risk": "high" } } ou { "ignore": true }.
+      Express e Fastify: use expressRoutes/fastifyRoutes de @dolfinhos/connectors.
 `;
 
 async function main(argv: string[]) {
@@ -48,6 +56,9 @@ async function main(argv: string[]) {
       out: { type: 'string' },
       all: { type: 'boolean', default: false },
       check: { type: 'boolean', default: false },
+      next: { type: 'string' },
+      server: { type: 'string' },
+      routes: { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
@@ -141,6 +152,38 @@ Próximos passos:
     console.log(`\n${reports.length - failed} de ${reports.length} casos iguais à gravação.`);
     if (failed) console.log('Se a mudança foi de propósito, grave o caso de novo.');
     return failed ? 1 : 0;
+  }
+
+  if (command === 'openapi') {
+    if (!values.next) {
+      console.error('Informe --next com a pasta app do Next.js (ex.: --next app ou --next src/app).\n');
+      console.log(HELP);
+      return 1;
+    }
+    const appDir = resolve(values.next);
+    if (!existsSync(appDir) || !statSync(appDir).isDirectory()) {
+      console.error(`Não achei a pasta ${appDir}.`);
+      return 1;
+    }
+    const routesFile = resolve(values.routes ?? 'dolfinhos.routes.json');
+    const overrides = existsSync(routesFile) ? (JSON.parse(await readFile(routesFile, 'utf8')) as Record<string, RouteOverride>) : undefined;
+    if (values.routes && !overrides) {
+      console.error(`Não achei ${routesFile}.`);
+      return 1;
+    }
+    const warn = (line: string) => console.log(`Aviso: ${line}`);
+    const spec = openApiFromRoutes(await nextRoutes(appDir, warn), {
+      title: values.name ?? basename(process.cwd()),
+      ...(values.server ? { serverUrl: values.server } : {}),
+      ...(overrides ? { routes: overrides } : {}),
+      warn,
+    });
+    const out = resolve(values.out ?? 'dolfinhos-openapi.json');
+    await writeFile(out, `${JSON.stringify(spec, null, 2)}\n`);
+    const count = Object.values(spec.paths as Record<string, object>).reduce((n, ops) => n + Object.keys(ops).length, 0);
+    console.log(`${count} rotas em ${out}.`);
+    console.log('Revise o arquivo e entregue-o numa rota protegida pelo token de serviço (veja isServiceRequest no README).');
+    return 0;
   }
 
   console.error(`Comando desconhecido: ${command}\n`);

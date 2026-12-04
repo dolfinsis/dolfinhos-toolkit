@@ -27,6 +27,9 @@
   "files": [
     "dist"
   ],
+  "dependencies": {
+    "@dolfinhos/connectors": "workspace:^"
+  },
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc -p tsconfig.json",
