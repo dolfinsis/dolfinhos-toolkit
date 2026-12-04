@@ -43,6 +43,7 @@ create table if not exists ${schema}.audit (
   error text
 );
 alter table ${schema}.audit add column if not exists decided_by jsonb;
+alter table ${schema}.audit add column if not exists operator_id text;
 create index if not exists audit_tenant_at_idx on ${schema}.audit (tenant_id, at desc);
 `.trim();
 }
@@ -97,8 +98,8 @@ export function createPostgresAuditStore(options: PostgresGovernanceOptions): Au
     },
     async append(r) {
       await client.query(
-        `insert into ${schema}.audit (id, tenant_id, at, actor, channel, session_id, run_id, agent_id, tool_call_id, capability, kind, risk, input, decision, rule, status, error, decided_by)
-         values ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16, $17, $18::jsonb)`,
+        `insert into ${schema}.audit (id, tenant_id, at, actor, channel, session_id, run_id, agent_id, tool_call_id, capability, kind, risk, input, decision, rule, status, error, decided_by, operator_id)
+         values ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16, $17, $18::jsonb, $19)`,
         [
           r.id,
           r.tenantId,
@@ -118,6 +119,7 @@ export function createPostgresAuditStore(options: PostgresGovernanceOptions): Au
           r.status,
           r.error ?? null,
           r.decidedBy ? JSON.stringify(r.decidedBy) : null,
+          r.operatorId ?? null,
         ],
       );
     },
@@ -155,8 +157,31 @@ export function createPostgresAuditStore(options: PostgresGovernanceOptions): Au
           status: row.status,
           ...(row.error ? { error: row.error } : {}),
           ...(row.decided_by ? { decidedBy: json(row.decided_by) } : {}),
+          ...(row.operator_id ? { operatorId: row.operator_id } : {}),
         }),
       );
+    },
+    async activity(q) {
+      const values: unknown[] = [q.from, q.to];
+      const tenant = q.tenantId === null ? 'tenant_id is null' : `tenant_id = $${values.push(q.tenantId)}`;
+      const { rows } = await client.query(
+        `select operator_id, count(*) actions,
+           count(*) filter (where decision = 'auto') auto, count(*) filter (where decision = 'approved') approved,
+           count(*) filter (where decision = 'rejected') rejected, count(*) filter (where decision = 'denied') denied,
+           count(*) filter (where status = 'error') errors
+         from ${schema}.audit where ${tenant} and at >= $1 and at < $2 and operator_id is not null
+         group by operator_id order by actions desc`,
+        values,
+      );
+      return rows.map((r) => ({
+        operatorId: r.operator_id,
+        actions: Number(r.actions),
+        auto: Number(r.auto),
+        approved: Number(r.approved),
+        rejected: Number(r.rejected),
+        denied: Number(r.denied),
+        errors: Number(r.errors),
+      }));
     },
   };
 }

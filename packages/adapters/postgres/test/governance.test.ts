@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { summarizeActivity } from '@dolfinhos/core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createGovernanceTablesSQL, createPostgresAuditStore, createPostgresSettingsStore } from '../src/index.js';
 
@@ -72,5 +73,17 @@ describe.skipIf(!url)('configurações e auditoria (Postgres real)', () => {
     expect(list[0]).toMatchObject({ rule: 'r', error: 'x' });
     expect((await audit.list({ tenantId: 't1', capability: 'criar_contato' })).map((r) => r.id)).toEqual(['a1']);
     expect((await audit.list({ tenantId: 't1', before: '2026-12-01T10:30:00.000Z' })).map((r) => r.id)).toEqual(['a1']);
+
+    // Ações por operador, iguais à soma em memória.
+    const extra = [
+      { ...base, id: 'b1', at: '2026-12-02T10:00:00.000Z', capability: 'x', operatorId: 'marina', decision: 'auto' as const },
+      { ...base, id: 'b2', at: '2026-12-02T10:01:00.000Z', capability: 'x', operatorId: 'marina', decision: 'rejected' as const, status: 'rejected' as const },
+      { ...base, id: 'b3', at: '2026-12-02T10:02:00.000Z', capability: 'x', operatorId: 'marina', decision: 'failed' as const, status: 'error' as const },
+      { ...base, id: 'b4', at: '2026-12-02T10:03:00.000Z', capability: 'x', operatorId: 'marina', tenantId: 't2' },
+    ];
+    for (const r of extra) await audit.append(r);
+    const range = { tenantId: 't1', from: '2026-12-01T00:00:00.000Z', to: '2027-01-01T00:00:00.000Z' };
+    expect(await audit.activity!(range)).toEqual(summarizeActivity(extra.filter((r) => r.tenantId === 't1')));
+    expect((await audit.list({ tenantId: 't1', limit: 1 }))[0]).toMatchObject({ operatorId: 'marina' });
   });
 });

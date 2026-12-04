@@ -81,11 +81,12 @@ export function createPostgresUsageStore(options: PostgresGovernanceOptions): Us
     async summary(q) {
       const { where, values } = filter(q);
       const by = (expr: string) => client.query(`select ${expr} as key, ${aggregates} from ${schema}.usage ${where} group by 1`, values);
-      const [total, day, model, channel] = await Promise.all([
+      const [total, day, model, channel, operator] = await Promise.all([
         client.query(`select ${aggregates} from ${schema}.usage ${where}`, values),
         by(`to_char(at at time zone 'UTC', 'YYYY-MM-DD')`),
         by('model'),
         by(`coalesce(channel, 'app')`),
+        client.query(`select operator_id as key, ${aggregates} from ${schema}.usage ${where} and operator_id is not null group by 1`, values),
       ]);
       const sorted = <T extends UsageTotals>(list: T[]) => list.sort((a, b) => b.cost - a.cost || b.calls - a.calls);
       return {
@@ -93,6 +94,7 @@ export function createPostgresUsageStore(options: PostgresGovernanceOptions): Us
         byDay: day.rows.map((r) => ({ ...totals(r), day: r.key as string })).sort((a, b) => a.day.localeCompare(b.day)),
         byModel: sorted(model.rows.map((r) => ({ ...totals(r), model: r.key as string }))),
         byChannel: sorted(channel.rows.map((r) => ({ ...totals(r), channel: r.key as string }))),
+        byOperator: sorted(operator.rows.map((r) => ({ ...totals(r), operatorId: r.key as string }))),
       };
     },
   };
