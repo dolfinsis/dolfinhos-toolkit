@@ -34,6 +34,8 @@ const schema = z
     AUTH_CLAIM_ROLES: z.string().default('roles'),
     ADMIN_ROLES: csv.transform((v) => (v.length ? v : ['ADMIN'])),
     CORS_ORIGINS: csv,
+    STUDIO_ENABLED: z.enum(['true', 'false', '1', '0', '']).optional().transform((v) => v !== 'false' && v !== '0'),
+    APP_PUBLIC_URL: url('APP_PUBLIC_URL').optional(),
 
     AI_PROVIDER: z.enum(['deepseek', 'anthropic', 'openai']).optional(),
     AI_API_KEY: z.string().min(1).optional(),
@@ -69,6 +71,8 @@ export interface StandaloneConfig {
   auth: AuthConfig;
   adminRoles: string[];
   corsOrigins: string[];
+  /** Página do Studio em /studio, e o endereço da aplicação para o botão de voltar. */
+  studio: { enabled: boolean; appUrl?: string };
   ai: { platform: { provider: 'deepseek' | 'anthropic' | 'openai'; apiKey: string; model: string } | null; secret?: string };
 }
 
@@ -103,6 +107,7 @@ export function readConfig(env: Record<string, string | undefined> = process.env
         },
     adminRoles: e.ADMIN_ROLES,
     corsOrigins: e.CORS_ORIGINS,
+    studio: { enabled: e.STUDIO_ENABLED, ...(e.APP_PUBLIC_URL ? { appUrl: e.APP_PUBLIC_URL } : {}) },
     ai: {
       platform: e.AI_PROVIDER && e.AI_API_KEY && e.AI_MODEL ? { provider: e.AI_PROVIDER, apiKey: e.AI_API_KEY, model: e.AI_MODEL } : null,
       ...(e.DOLFINHOS_SECRET ? { secret: e.DOLFINHOS_SECRET } : {}),
