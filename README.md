@@ -73,6 +73,8 @@ Na descoberta automática, a capacidade chama a própria API da aplicação com 
 - **Arquivo de capacidades:** se estiver inválido, ou se o caminho indicado não existir, a aplicação não sobe. Perder os `ignore` exporia ações que o time escondeu.
 - **Exposição:** por padrão, toda rota autenticada vira capacidade. Use `include` para trabalhar com uma lista permitida e `uriVersioning` se a API for versionada por URI.
 - **`dolfinhos generate`:** só funciona fora de produção, por padrão (`canDescribe`).
+- **Mudanças entre subidas:** com `catalog: createPostgresCatalogStore({ client: pool })`, cada subida compara as capacidades com a anterior. O que entrou, saiu ou mudou de tipo, risco ou parâmetros vai para o log e para um aviso na aba Operadores do Studio (`GET /dolfinhos/capabilities/changes`), e os operadores que ficaram sem ações, ou cujas ações citadas pelo nome sumiram, aparecem marcados.
+- **No CI:** `dolfinhos generate --check` sai com código 1 se o arquivo de capacidades ficou desatualizado (ação sem descrição ou entrada de ação que não existe mais), sem chamar a IA.
 
 Para ajustar uma rota, use o decorador ou o arquivo gerado:
 
