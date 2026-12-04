@@ -40,6 +40,8 @@ export interface AgentConfig<TCtx extends object = ServerContext> {
   description?: string;
   /** Operador cadastrado que este agente representa (para a interface mostrar o rosto dele). */
   operatorId?: string;
+  /** Máximo de ações (tudo que não é consulta) por execução. */
+  maxActions?: number;
   /** Modelo fixo, ou escolhido a cada execução (ex.: o modelo configurado no produto). */
   model: Resolvable<LanguageModel, TCtx>;
   systemPrompt: Resolvable<string, TCtx>;

@@ -36,6 +36,8 @@ export interface ModelUsage {
   inputTokens: number;
   cachedInputTokens: number;
   outputTokens: number;
+  /** Operador cadastrado que fez as chamadas (para os limites por operador). */
+  operatorId?: string;
 }
 
 export type DolfinhosEvent =

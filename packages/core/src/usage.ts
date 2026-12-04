@@ -37,6 +37,8 @@ export interface UsageRecord {
   outputTokens: number;
   /** `null` quando o modelo não tem preço configurado. */
   cost: number | null;
+  /** Operador cadastrado que fez as chamadas. */
+  operatorId?: string | null;
 }
 
 export interface UsageQuery {
@@ -45,6 +47,8 @@ export interface UsageQuery {
   from: string;
   /** ISO, exclusivo. */
   to: string;
+  /** Só o uso deste operador. */
+  operatorId?: string;
 }
 
 export interface UsageTotals {
@@ -124,6 +128,9 @@ export function summarizeUsage(records: UsageRecord[]): UsageSummary {
   };
 }
 
+const matches = (r: UsageRecord, q: UsageQuery) =>
+  r.tenantId === q.tenantId && r.at >= q.from && r.at < q.to && (q.operatorId === undefined || r.operatorId === q.operatorId);
+
 /** Armazenamento de uso em memória (testes e protótipos). */
 export function createInMemoryUsageStore(): UsageStore {
   const records: UsageRecord[] = [];
@@ -132,10 +139,10 @@ export function createInMemoryUsageStore(): UsageStore {
       records.push(...list.map((r) => ({ ...r })));
     },
     async summary(q) {
-      return summarizeUsage(records.filter((r) => r.tenantId === q.tenantId && r.at >= q.from && r.at < q.to));
+      return summarizeUsage(records.filter((r) => matches(r, q)));
     },
     async totalCost(q) {
-      return records.filter((r) => r.tenantId === q.tenantId && r.at >= q.from && r.at < q.to).reduce((sum, r) => sum + (r.cost ?? 0), 0);
+      return records.filter((r) => matches(r, q)).reduce((sum, r) => sum + (r.cost ?? 0), 0);
     },
   };
 }

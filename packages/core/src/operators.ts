@@ -44,6 +44,8 @@ export interface Operator {
   capabilities: CapabilitySelector[];
   /** O que nunca fazer. */
   restrictions: string[];
+  /** Freios de uso. Sem eles, valem só os limites da empresa. */
+  limits?: OperatorLimits;
   status: OperatorStatus;
   createdBy: { type: 'user' | 'operator' | 'system'; id: string };
   /** Por que foi proposto (quando um operador propõe outro). */
@@ -52,6 +54,15 @@ export interface Operator {
   version: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface OperatorLimits {
+  /** Ações (tudo que não é consulta) que pode executar cada vez que é acionado. */
+  actionsPerRun?: number;
+  /** Chamadas ao modelo por minuto (somando todas as execuções). */
+  callsPerMinute?: number;
+  /** Custo nas últimas 24 horas, na moeda de `pricing`. */
+  dailyCost?: number;
 }
 
 export type OperatorInput = Omit<Operator, 'version' | 'createdAt' | 'updatedAt'>;
@@ -124,6 +135,13 @@ export const operatorInputSchema = z.object({
   avatar: avatarSchema.optional(),
   capabilities: z.array(selectorSchema).max(10).default([]),
   restrictions: z.array(text(300)).max(20).default([]),
+  limits: z
+    .object({
+      actionsPerRun: z.number().int().min(1).max(500).optional(),
+      callsPerMinute: z.number().int().min(1).max(1000).optional(),
+      dailyCost: z.number().positive().max(1e7).optional(),
+    })
+    .optional(),
   status: z.enum(['active', 'paused', 'proposed', 'archived']).optional(),
   version: z.number().int().min(1).optional(),
 });

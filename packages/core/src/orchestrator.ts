@@ -10,8 +10,10 @@ import {
   operatorIdFrom,
   operatorInstructions,
   OperatorConflictError,
+  type Operator,
   type OperatorStore,
 } from './operators.js';
+import type { UsageStore } from './usage.js';
 import type { KnowledgeAudience } from './knowledge.js';
 import type { MemoryItemStore } from './memory-items.js';
 import { processMemoryPrompt } from './memory-tools.js';
@@ -24,7 +26,7 @@ import { processMemoryPrompt } from './memory-tools.js';
 export const DIRECTIVE = '__dolfinhos_directive';
 
 export type Directive =
-  | { spawn: { name: string; objective: string; instructions?: string; capabilities: string[]; operatorId?: string } }
+  | { spawn: { name: string; objective: string; instructions?: string; capabilities: string[]; operatorId?: string; maxActions?: number } }
   | { complete: { summary: string; pending?: string } }
   | { plan: { summary?: string; steps: PlanStep[] } };
 
@@ -39,6 +41,8 @@ export interface DynamicAgentSpec {
   parentId: string;
   /** Presente quando é um operador cadastrado (e não um especialista temporário). */
   operatorId?: string;
+  /** Limite de ações do operador por execução. */
+  maxActions?: number;
 }
 
 export interface PlanStep {
@@ -250,6 +254,30 @@ export interface OrchestratorOperators<TCtx extends object> {
   memory?: MemoryItemStore;
   /** Quem vê a memória dos operadores. Padrão: `internal`. */
   memoryAudience?: KnowledgeAudience | ((ctx: TCtx) => KnowledgeAudience);
+  /** Uso de modelos (o mesmo do servidor), para os limites de chamadas por minuto e custo diário de cada operador. */
+  usage?: UsageStore;
+}
+
+/**
+ * Confere os limites de chamadas por minuto e de custo em 24 h antes de
+ * acionar o operador. O uso entra no registro ao fim de cada execução, então
+ * execuções em andamento ainda não contam: é um freio, não um teto exato.
+ */
+async function limitReached<TCtx extends object>(config: OrchestratorOperators<TCtx>, tenantId: string | null, op: Operator): Promise<string | null> {
+  const { callsPerMinute, dailyCost } = op.limits ?? {};
+  if (!config.usage || (!callsPerMinute && !dailyCost)) return null;
+  const now = Date.now();
+  const to = new Date(now + 60_000).toISOString();
+  if (callsPerMinute) {
+    const recent = await config.usage.summary({ tenantId, operatorId: op.id, from: new Date(now - 60_000).toISOString(), to });
+    if (recent.total.calls >= callsPerMinute) return `${op.name} atingiu o limite de ${callsPerMinute} chamadas por minuto. Tente de novo em instantes ou faça você mesmo.`;
+  }
+  if (dailyCost) {
+    const query = { tenantId, operatorId: op.id, from: new Date(now - 86_400_000).toISOString(), to };
+    const cost = config.usage.totalCost ? await config.usage.totalCost(query) : (await config.usage.summary(query)).total.cost;
+    if (cost >= dailyCost) return `${op.name} atingiu o limite de custo das últimas 24 horas. Avise quem administra; não tente de novo hoje.`;
+  }
+  return null;
 }
 
 /** Memória que vale só para um operador. */
@@ -294,6 +322,8 @@ function operatorTools<TCtx extends object>(config: OrchestratorOperators<TCtx>)
       // Só o que a política deixa este contexto usar: o operador nunca ganha mais do que quem pediu.
       const allowed = selectCapabilities((await meta.catalog?.()) ?? [], op.capabilities).map((c) => c.name);
       if (!allowed.length) throw new Error(`${op.name} não tem ações permitidas para esta pessoa. Resolva você ou peça a quem administra para ajustar a função dele.`);
+      const blocked = await limitReached(config, tenantOf(ctx), op);
+      if (blocked) throw new Error(blocked);
       const instructions = [operatorInstructions(op), await operatorMemory(config, ctx, op)].filter(Boolean).join('\n');
       return directive({
         spawn: {
@@ -301,6 +331,7 @@ function operatorTools<TCtx extends object>(config: OrchestratorOperators<TCtx>)
           objective: objetivo,
           capabilities: allowed.slice(0, MAX_OPERATOR_ACTIONS),
           operatorId: op.id,
+          ...(op.limits?.actionsPerRun ? { maxActions: op.limits.actionsPerRun } : {}),
           ...(instructions ? { instructions } : {}),
         },
       });
@@ -489,6 +520,7 @@ export function buildWorker<TCtx extends object>(pod: Pod<TCtx>, spec: DynamicAg
     id: spec.id,
     name: spec.name,
     ...(spec.operatorId ? { operatorId: spec.operatorId } : {}),
+    ...(spec.maxActions ? { maxActions: spec.maxActions } : {}),
     model: orchestration.workerModel,
     ...(orchestration.workerSettings ? { settings: orchestration.workerSettings } : {}),
     systemPrompt: [

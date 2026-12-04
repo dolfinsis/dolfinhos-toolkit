@@ -128,6 +128,8 @@ export async function* runPod<TCtx extends object = ServerContext>(
   let catalogCache: Promise<CatalogEntry[]> | undefined;
 
   let spawnedThisRun = 0;
+  /** Ações (não consultas) de cada agente com `maxActions` nesta execução. */
+  const actionsBy = new Map<string, number>();
 
   let agent = getAgent(input.activeAgentId ?? '') ?? getAgent(pod.entryAgentId)!;
   // Mensagem nova não é para o especialista de uma tarefa anterior: volta para quem o criou.
@@ -540,6 +542,17 @@ export async function* runPod<TCtx extends object = ServerContext>(
       return { type: 'done' };
     }
 
+    if (owner.maxActions && capabilityInfo(tool).kind !== 'read') {
+      const done = actionsBy.get(owner.id) ?? 0;
+      if (done >= owner.maxActions) {
+        const reason = `Limite de ${owner.maxActions} ações por vez atingido. Conclua a tarefa e diga o que ficou faltando.`;
+        yield* settle(call, 'error', { denied: true, reason });
+        await audit(call, tool, { decision: 'denied', status: 'denied', input: parsed.data, error: reason });
+        return { type: 'done' };
+      }
+      actionsBy.set(owner.id, done + 1);
+    }
+
     // Um plano aprovado vale como aprovação para as ações que ele listou.
     const planRule = !preApproved && decision.mode === 'ask' ? await takeFromPlan(tool, decision) : undefined;
     if (planRule) {
@@ -653,12 +666,13 @@ export async function* runPod<TCtx extends object = ServerContext>(
           usage.outputTokens += output;
           usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + cached;
           usage.totalTokens = usage.inputTokens + usage.outputTokens;
-          const entry = byModel.get(modelId) ?? { model: modelId, calls: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+          const key = `${modelId}\u0000${current.operatorId ?? ''}`;
+          const entry = byModel.get(key) ?? { model: modelId, calls: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, ...(current.operatorId ? { operatorId: current.operatorId } : {}) };
           entry.calls += 1;
           entry.inputTokens += input;
           entry.cachedInputTokens += cached;
           entry.outputTokens += output;
-          byModel.set(modelId, entry);
+          byModel.set(key, entry);
           break;
         }
         case 'error':
