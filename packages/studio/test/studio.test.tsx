@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { describeCron, DolfinhosStudio, StudioProvider, type ApprovalItem, type BoardTask, type MemoryItem, type Operator, type Settings } from '../src/index.js';
+import { describeCron, DolfinhosStudio, StudioProvider, type ApprovalItem, type BoardTask, type Connector, type MemoryItem, type Operator, type Settings } from '../src/index.js';
 
 afterEach(cleanup);
 
@@ -39,6 +39,19 @@ function fakeServer() {
     op('cobranca', { name: 'Cobrança', role: 'Financeiro', status: 'proposed', reason: 'Segunda via toda semana.', capabilities: [{ tags: ['financeiro'] }] }),
   ];
   let chosen: { provider: string; models: Record<string, string> } | null = null;
+  let connector: Connector = {
+    id: 'whatsapp-cloud',
+    label: 'WhatsApp (API oficial da Meta)',
+    description: 'Envia mensagens pelo número da empresa.',
+    helpUrl: 'https://developers.facebook.com/docs/whatsapp/cloud-api/get-started',
+    fields: [
+      { name: 'phoneNumberId', label: 'Id do número' },
+      { name: 'accessToken', label: 'Token de acesso', secret: true },
+    ],
+    status: 'off',
+    values: {},
+    actions: [{ name: 'whatsapp_enviar', title: 'Enviar WhatsApp' }],
+  };
   let memory: MemoryItem[] = [
     {
       id: 'm1',
@@ -167,6 +180,17 @@ function fakeServer() {
       if (!String(body.value).endsWith('ok')) return json({ error: { message: 'A DeepSeek recusou esta chave.' } }, 400);
       key = body.value;
       return json({ name: 'deepseek', last4: key!.slice(-4) });
+    }
+    if (path === '/connectors' && method === 'GET') return json([connector]);
+    if (path === '/connectors/whatsapp-cloud/test') return json(body.values.accessToken === 'token-bom-9876' ? { ok: true } : { ok: false, message: 'A Meta recusou o token.' });
+    if (path === '/connectors/whatsapp-cloud' && method === 'PUT') {
+      if (body.values.accessToken !== 'token-bom-9876') return json({ error: { message: 'A Meta recusou o token.' } }, 400);
+      connector = { ...connector, status: 'on', values: { phoneNumberId: body.values.phoneNumberId, accessToken: '••••9876' } };
+      return json(connector);
+    }
+    if (path === '/connectors/whatsapp-cloud/enabled') {
+      connector = { ...connector, status: body.enabled ? 'on' : 'paused' };
+      return json(connector);
     }
     return json({ error: { message: 'não encontrado' } }, 404);
   });
@@ -341,6 +365,41 @@ describe('Dolfinhos Studio', () => {
       models: { assistente: 'deepseek-flash', bot: 'deepseek-v4-pro' },
     });
     expect(await screen.findByText(/Em uso: DeepSeek \(chave da empresa\)/)).toBeTruthy();
+  });
+
+  it('conectores: configura, mostra o erro do teste, liga sem expor o token e desliga', async () => {
+    const server = fakeServer();
+    renderStudio(server, { section: 'connectors' });
+    expect(await screen.findByText('Dá aos operadores: Enviar WhatsApp')).toBeTruthy();
+    expect(screen.getByText('Não configurado')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Configurar' }));
+    const link = screen.getByRole('link', { name: 'Como conseguir estes dados' });
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    const ligar = screen.getByRole('button', { name: 'Testar e ligar' }) as HTMLButtonElement;
+    expect(ligar.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Id do número'), { target: { value: '123456789' } });
+    const token = screen.getByLabelText('Token de acesso');
+    expect(token.getAttribute('type')).toBe('password');
+    fireEvent.change(token, { target: { value: 'token-ruim' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Só testar' }));
+    expect(await screen.findByText('A Meta recusou o token.')).toBeTruthy();
+    fireEvent.change(token, { target: { value: 'token-bom-9876' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Só testar' }));
+    expect(await screen.findByText('Funcionou. Já pode ligar.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Testar e ligar' }));
+    expect(await screen.findByText(/Testado e ligado/)).toBeTruthy();
+    expect(screen.getByText('Ligado')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('token-bom');
+
+    // Editar de novo: o token salvo não volta; em branco, o servidor mantém.
+    fireEvent.click(screen.getByRole('button', { name: 'Editar' }));
+    expect((screen.getByLabelText('Token de acesso') as HTMLInputElement).value).toBe('');
+    expect(screen.getByText(/Salvo: ••••9876/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Desligar' }));
+    expect(await screen.findByText(/Desligado. Os dados continuam salvos/)).toBeTruthy();
+    expect(server.calls.find((c) => c.path.endsWith('/enabled'))?.body).toEqual({ enabled: false });
   });
 
   it('cria uma automação a partir dos eventos da aplicação', async () => {

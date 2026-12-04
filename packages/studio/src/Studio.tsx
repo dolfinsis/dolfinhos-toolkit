@@ -4,6 +4,7 @@ import { AuditLog } from './Audit.js';
 import { AutomationsEditor } from './Automations.js';
 import { TaskBoard } from './Board.js';
 import { BehaviorSettings } from './Behavior.js';
+import { ConnectorsSettings } from './Connectors.js';
 import { ModelSettings } from './Keys.js';
 import { KnowledgeBase } from './Knowledge.js';
 import { MemoryBrowser } from './Memory.js';
@@ -14,7 +15,7 @@ import { TeamMemory } from './TeamMemory.js';
 import { Tabs } from './ui.js';
 import { UsageReport } from './Usage.js';
 
-export type StudioSection = 'approvals' | 'board' | 'reports' | 'operators' | 'behavior' | 'automations' | 'knowledge' | 'memory' | 'usage' | 'keys' | 'audit';
+export type StudioSection = 'approvals' | 'board' | 'reports' | 'operators' | 'behavior' | 'automations' | 'knowledge' | 'memory' | 'usage' | 'connectors' | 'keys' | 'audit';
 
 const LABELS: Record<StudioSection, string> = {
   approvals: 'Aprovações',
@@ -26,6 +27,7 @@ const LABELS: Record<StudioSection, string> = {
   knowledge: 'Conhecimento',
   memory: 'Memória',
   usage: 'Custos',
+  connectors: 'Conectores',
   keys: 'Modelo de IA',
   audit: 'Auditoria',
 };
@@ -79,6 +81,7 @@ export function DolfinhosStudio({ sections, section, defaultSection, onSectionCh
       </div>
     ),
     usage: () => <UsageReport />,
+    connectors: () => <ConnectorsSettings />,
     keys: () => <ModelSettings />,
     audit: () => <AuditLog />,
   };

@@ -34,6 +34,7 @@ export { AuditLog } from './Audit.js';
 export { AutomationsEditor } from './Automations.js';
 export { TaskBoard } from './Board.js';
 export { BehaviorSettings } from './Behavior.js';
+export { ConnectorsSettings } from './Connectors.js';
 export { ModelSettings, ProviderKeys } from './Keys.js';
 export { KnowledgeBase } from './Knowledge.js';
 export { MemoryBrowser, MyMemory } from './Memory.js';
