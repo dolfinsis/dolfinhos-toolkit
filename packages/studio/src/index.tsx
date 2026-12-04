@@ -32,6 +32,7 @@ export { ApprovalsInbox } from './Approvals.js';
 export type { ApprovalsInboxProps } from './Approvals.js';
 export { AuditLog } from './Audit.js';
 export { AutomationsEditor } from './Automations.js';
+export { TaskBoard } from './Board.js';
 export { BehaviorSettings } from './Behavior.js';
 export { ModelSettings, ProviderKeys } from './Keys.js';
 export { KnowledgeBase } from './Knowledge.js';

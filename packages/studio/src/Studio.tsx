@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { ApprovalsInbox } from './Approvals.js';
 import { AuditLog } from './Audit.js';
 import { AutomationsEditor } from './Automations.js';
+import { TaskBoard } from './Board.js';
 import { BehaviorSettings } from './Behavior.js';
 import { ModelSettings } from './Keys.js';
 import { KnowledgeBase } from './Knowledge.js';
@@ -12,10 +13,11 @@ import { TeamMemory } from './TeamMemory.js';
 import { Tabs } from './ui.js';
 import { UsageReport } from './Usage.js';
 
-export type StudioSection = 'approvals' | 'operators' | 'behavior' | 'automations' | 'knowledge' | 'memory' | 'usage' | 'keys' | 'audit';
+export type StudioSection = 'approvals' | 'board' | 'operators' | 'behavior' | 'automations' | 'knowledge' | 'memory' | 'usage' | 'keys' | 'audit';
 
 const LABELS: Record<StudioSection, string> = {
   approvals: 'Aprovações',
+  board: 'Tarefas',
   operators: 'Operadores',
   behavior: 'Regras',
   automations: 'Automações',
@@ -57,6 +59,7 @@ export function DolfinhosStudio({ sections, section, defaultSection, onSectionCh
 
   const panels: Record<StudioSection, () => ReactNode> = {
     approvals: () => <ApprovalsInbox onCount={onCount} />,
+    board: () => <TaskBoard />,
     operators: () => <OperatorsTeam />,
     behavior: () => <BehaviorSettings currency={currency ?? null} />,
     automations: () => (

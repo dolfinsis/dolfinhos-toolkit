@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { describeCron, DolfinhosStudio, StudioProvider, type ApprovalItem, type MemoryItem, type Operator, type Settings } from '../src/index.js';
+import { describeCron, DolfinhosStudio, StudioProvider, type ApprovalItem, type BoardTask, type MemoryItem, type Operator, type Settings } from '../src/index.js';
 
 afterEach(cleanup);
 
@@ -55,6 +55,39 @@ function fakeServer() {
       createdBy: { type: 'operator', id: 'cobranca' },
     },
   ];
+  let tasks: BoardTask[] = [
+    {
+      id: 't1',
+      title: 'Fechar o mês',
+      status: 'open',
+      assignee: null,
+      parentId: null,
+      dueAt: '2026-12-31T21:00:00.000Z',
+      nextCheckAt: null,
+      notes: [],
+      runs: 0,
+      createdBy: null,
+      createdAt: '2026-12-01T18:00:00.000Z',
+      updatedAt: '2026-12-01T18:00:00.000Z',
+      version: 1,
+    },
+    {
+      id: 't2',
+      title: 'Cobrar fatura 12',
+      status: 'waiting',
+      assignee: { type: 'operator', id: 'cobranca' },
+      parentId: 't1',
+      dueAt: '2026-12-01T21:00:00.000Z',
+      nextCheckAt: null,
+      checkpoint: 'E-mail enviado, sem resposta',
+      notes: [{ at: '2026-12-02T10:00:00.000Z', by: 'cobranca', text: 'O cliente pediu desconto; preciso de alguém para decidir.' }],
+      runs: 2,
+      createdBy: null,
+      createdAt: '2026-12-01T18:00:00.000Z',
+      updatedAt: '2026-12-02T10:00:00.000Z',
+      version: 4,
+    },
+  ];
   const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
   const fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     const u = new URL(String(url), 'http://app');
@@ -92,6 +125,16 @@ function fakeServer() {
       memory = [...memory.filter((m) => m.id !== saved.id), saved];
       return json(saved);
     }
+    if (path === '/board' && method === 'GET') return json(tasks);
+    if (path === '/board' && method === 'POST') {
+      const current = tasks.find((t) => t.id === body.id);
+      if (current && current.version !== body.version) return json({ error: { message: 'A tarefa foi alterada.' } }, 409);
+      const { note, ...rest } = body;
+      const base = current ?? { ...tasks[0]!, id: `t${tasks.length + 1}`, assignee: null, parentId: null, dueAt: null, notes: [], status: 'open' as const, version: 0 };
+      const saved: BoardTask = { ...base, ...rest, notes: note ? [...base.notes, { at: '2026-12-03T10:00:00.000Z', by: 'ana', text: note }] : base.notes, version: base.version + 1 };
+      tasks = [...tasks.filter((t) => t.id !== saved.id), saved];
+      return json(saved);
+    }
     if (path === '/facts') return json([]);
     if (path === '/events') return json([{ name: 'card.created', description: 'Um negócio foi criado' }]);
     if (path === '/models' && method === 'GET') {
@@ -115,7 +158,7 @@ function fakeServer() {
     }
     return json({ error: { message: 'não encontrado' } }, 404);
   });
-  return { fetch: fetch as unknown as typeof globalThis.fetch, calls, settings: () => settings };
+  return { fetch: fetch as unknown as typeof globalThis.fetch, calls, settings: () => settings, tasks: () => tasks };
 }
 
 const renderStudio = (server: ReturnType<typeof fakeServer>, props: Parameters<typeof DolfinhosStudio>[0] = {}) =>
@@ -145,7 +188,7 @@ describe('Dolfinhos Studio', () => {
     const first = screen.getByRole('tab', { name: /Aprovações/ });
     first.focus();
     fireEvent.keyDown(first, { key: 'ArrowRight' });
-    const team = screen.getByRole('tab', { name: 'Operadores' });
+    const team = screen.getByRole('tab', { name: 'Tarefas' });
     expect(team.getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(team);
     fireEvent.keyDown(team, { key: 'End' });
@@ -325,5 +368,38 @@ describe('Dolfinhos Studio', () => {
     expect(describeCron('0 */4 * * *')).toBe('A cada 4 horas');
     expect(describeCron('0 18 10 * *')).toBe('Todo dia 10 do mês às 18h');
     expect(describeCron('5 4 * 2 *')).toBe('Agenda personalizada (5 4 * 2 *)');
+  });
+  it('quadro: a tarefa que o operador devolveu aparece primeiro; passar para um operador manda só o que mudou', async () => {
+    const server = fakeServer();
+    renderStudio(server, { section: 'board' });
+    const waiting = await screen.findByRole('heading', { name: 'Esperando uma pessoa (1)' });
+    expect(waiting).toBeTruthy();
+    expect(screen.getByText(/preciso de alguém para decidir/)).toBeTruthy();
+    expect(screen.getByText('Parou em: E-mail enviado, sem resposta')).toBeTruthy();
+    expect(screen.getByText('Atrasada')).toBeTruthy();
+    expect(screen.getByText(/0 de 1 subtarefas concluídas/)).toBeTruthy();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Abrir' })[0]!);
+    const form = screen.getByRole('form', { name: 'Editar tarefa' });
+    expect(within(form).getByText(/O cliente pediu desconto/)).toBeTruthy();
+    fireEvent.change(within(form).getByLabelText('Situação'), { target: { value: 'open' } });
+    fireEvent.change(within(form).getByLabelText(/Relato ou orientação/), { target: { value: 'Pode dar 5% de desconto.' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Salvar' }));
+    await waitFor(() => expect(server.tasks().find((t) => t.id === 't2')).toMatchObject({ status: 'open', version: 5 }));
+    const sent = server.calls.filter((c) => c.method === 'POST' && c.path === '/dolfinhos/board').at(-1)!.body as Record<string, unknown>;
+    expect(sent).toMatchObject({ id: 't2', version: 4, status: 'open', note: 'Pode dar 5% de desconto.' });
+    expect(sent).not.toHaveProperty('assignee');
+    expect(await screen.findByText(/A próxima rodada começa em instantes/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Nova tarefa' }));
+    const create = screen.getByRole('form', { name: 'Nova tarefa' });
+    fireEvent.change(within(create).getByLabelText('Título'), { target: { value: 'Conferir notas fiscais' } });
+    fireEvent.change(within(create).getByLabelText(/Parte de uma missão/), { target: { value: 't1' } });
+    fireEvent.change(within(create).getByLabelText('Responsável'), { target: { value: 'user' } });
+    fireEvent.change(within(create).getByLabelText('Quem'), { target: { value: 'bia@empresa.com' } });
+    fireEvent.click(within(create).getByRole('button', { name: 'Salvar' }));
+    await waitFor(() =>
+      expect(server.tasks().find((t) => t.title === 'Conferir notas fiscais')).toMatchObject({ parentId: 't1', assignee: { type: 'user', id: 'bia@empresa.com' } }),
+    );
   });
 });

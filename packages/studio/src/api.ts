@@ -81,6 +81,42 @@ export interface OperatorSelector {
   exclude?: string[];
 }
 
+export type TaskStatus = 'open' | 'doing' | 'waiting' | 'done' | 'cancelled';
+export interface TaskAssignee {
+  type: 'operator' | 'user';
+  id: string;
+  label?: string;
+}
+export interface BoardTask {
+  id: string;
+  title: string;
+  description?: string;
+  status: TaskStatus;
+  assignee: TaskAssignee | null;
+  parentId: string | null;
+  dueAt: string | null;
+  nextCheckAt: string | null;
+  checkpoint?: string;
+  notes: Array<{ at: string; by: string; text: string }>;
+  runs: number;
+  createdBy: { type: string; id: string; name?: string } | null;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+}
+/** Cria (sem `id`) ou muda (com `id` e `version`). `note` vira um relato. */
+export interface TaskDraft {
+  id?: string;
+  version?: number;
+  title?: string;
+  description?: string;
+  status?: Exclude<TaskStatus, 'doing'>;
+  assignee?: TaskAssignee | null;
+  parentId?: string | null;
+  dueAt?: string | null;
+  note?: string;
+}
+
 export interface Operator {
   id: string;
   name: string;
@@ -326,6 +362,9 @@ export function createStudioClient(options: StudioClientOptions = {}) {
     /** Cria (sem `id`), edita ou aprova (`status: 'active'`). */
     saveMemoryItem: (item: MemoryItemDraft) => request<MemoryItem>('POST', '/memory-items', item),
     removeMemoryItem: (id: string) => request<{ ok: true }>('DELETE', `/memory-items/${encodeURIComponent(id)}`),
+    /** Quadro de tarefas (todas as situações). */
+    board: () => request<BoardTask[]>('GET', '/board?status=all'),
+    saveTask: (task: TaskDraft) => request<BoardTask>('POST', '/board', task),
     credentials: () => request<ProviderCredential[]>('GET', '/credentials'),
     saveCredential: (name: string, value: string) => request<ProviderCredential>('PUT', `/credentials/${encodeURIComponent(name)}`, { value }),
     removeCredential: (name: string) => request<{ ok: true }>('DELETE', `/credentials/${encodeURIComponent(name)}`),
