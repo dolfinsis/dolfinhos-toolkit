@@ -1,6 +1,6 @@
 {
   "name": "@dolfinhos/studio",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Telas prontas de administração do Dolfinhos para React: aprovações, regras, automações, conhecimento, memória, custos e auditoria.",
   "license": "MIT",
   "keywords": [

@@ -1,6 +1,6 @@
 {
   "name": "@dolfinhos/server",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Endpoint HTTP + SSE do Dolfinhos, com adaptadores para Fetch (Next.js, Hono) e Node (Express, Fastify, NestJS).",
   "license": "MIT",
   "keywords": [
