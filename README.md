@@ -515,7 +515,23 @@ createOrchestrator({ ..., capabilities: [...minhasAcoes, ...connectorTools(conne
 createDolfinhos({ ..., credentials: { store: credentials }, connectors });
 ```
 
-Para um conector próprio, use `defineConnector({ id, label, fields, test, tools })`: `test` recebe os dados e devolve `true` ou a mensagem para a pessoa; `tools` recebe `values(ctx)`, que lê os dados da empresa de quem pede. Endereços que a empresa digita (servidor SMTP, Evolution API) são recusados se apontam para a rede interna, e a Evolution só aceita https, sem seguir redirecionamento. As rotas são `GET /dolfinhos/connectors`, `POST /dolfinhos/connectors/:id/test`, `PUT /dolfinhos/connectors/:id` (testa e liga), `POST /dolfinhos/connectors/:id/enabled` e `DELETE /dolfinhos/connectors/:id`, só para quem administra; cada mudança vai para a auditoria, sem os segredos. A recepção de mensagens (webhooks do WhatsApp, leitura por IMAP) continua configurada no código da aplicação.
+Para um conector próprio, use `defineConnector({ id, label, fields, test, tools })`: `test` recebe os dados e devolve `true` ou a mensagem para a pessoa; `tools` recebe `values(ctx)`, que lê os dados da empresa de quem pede. Endereços que a empresa digita (servidor SMTP, Evolution API) são recusados se apontam para a rede interna, e a Evolution só aceita https, sem seguir redirecionamento. As rotas são `GET /dolfinhos/connectors`, `POST /dolfinhos/connectors/:id/test`, `PUT /dolfinhos/connectors/:id` (testa e liga), `POST /dolfinhos/connectors/:id/enabled` e `DELETE /dolfinhos/connectors/:id`, só para quem administra; cada mudança vai para a auditoria, sem os segredos.
+
+#### Receber mensagens pelo conector
+
+Os conectores de WhatsApp e e-mail também respondem às mensagens que chegam. Cada mensagem vira uma conversa com o pod que a aplicação indica em `inboundPod`, e a resposta volta pelo mesmo canal, inclusive depois de uma aprovação na caixa. Sem `inboundPod` nada é recebido: as leituras rodam sozinhas, então quem escreve de fora nunca deve cair no assistente interno. Indique um pod de atendimento com poucas ações (o servidor separado já traz um que só consulta a base de conhecimento).
+
+```ts
+DolfinhosModule.forRoot({ ..., connectors, pods: () => ({ atendimento: podDeAtendimento }), inboundPod: 'atendimento', queue });
+// main.ts: o WhatsApp da Meta assina o corpo cru
+const app = await NestFactory.create(AppModule, { rawBody: true });
+```
+
+- **WhatsApp (Meta):** com a chave secreta do app preenchida, a aba Conectores mostra a URL de retorno (`/dolfinhos/inbound/whatsapp-cloud/<empresa>`), o token de verificação gerado pelo servidor e o campo `messages`, cada um com botão de copiar. A assinatura `X-Hub-Signature-256` é conferida no corpo cru.
+- **Evolution API:** a URL já leva um token gerado (`?token=…`) e o evento é `MESSAGES_UPSERT`. Mensagens de grupo ficam de fora.
+- **E-mail:** com o servidor IMAP preenchido, a caixa é lida a cada minuto pela fila (`queue` obrigatória), cada e-mail vira uma conversa própria e a resposta sai com `Re:` no mesmo fio. Remetentes automáticos (`no-reply`, `mailer-daemon`, avisos de devolução) são ignorados.
+
+A rota `ALL /dolfinhos/inbound/:conector/:empresa` não usa login: quem confere a origem é o conector. Se a aplicação tem um guard global, libere `/dolfinhos/inbound/*`. Mensagens repetidas pelo provedor são respondidas uma vez só, a mesma pessoa continua a conversa (fora quando há um pedido esperando aprovação) e desligar o conector faz o webhook responder 404 e para a leitura da caixa.
 
 ### Servidor MCP (Claude, Gemini, Cursor…)
 
