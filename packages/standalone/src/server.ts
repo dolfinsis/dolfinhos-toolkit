@@ -64,6 +64,8 @@ export async function createStandaloneApp(config: StandaloneConfig, spec: Record
   const app = await NestFactory.create<NestExpressApplication>(StandaloneModule, {
     cors: config.corsOrigins.length ? { origin: config.corsOrigins, credentials: true } : false,
     logger: ['error', 'warn'],
+    // A Meta assina o corpo exato dos webhooks do WhatsApp.
+    rawBody: true,
   });
   // Casos de avaliação e bases de conhecimento passam dos 100 KB padrão.
   app.useBodyParser('json', { limit: '2mb' });

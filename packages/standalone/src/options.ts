@@ -1,4 +1,4 @@
-import { boardTools, connectorTools, createModelRouter, createOrchestrator, knowledgeTool, memoryPrompt, processMemoryPrompt, processMemoryTools, rememberTool, type FactSubjects, type MemoryScopes, type ModelProviderDef } from '@dolfinhos/core';
+import { boardTools, connectorTools, createModelRouter, createOrchestrator, createPod, knowledgeTool, memoryPrompt, processMemoryPrompt, processMemoryTools, rememberTool, type FactSubjects, type MemoryScopes, type ModelProviderDef } from '@dolfinhos/core';
 import { builtinConnectors, openApiTools } from '@dolfinhos/connectors';
 import {
   createPostgresAdapter,
@@ -132,6 +132,26 @@ export function standaloneOptions(config: StandaloneConfig, deps: StandaloneDeps
           (await processMemoryPrompt({ store: memoryItems, ctx, screen, scopes })),
         systemPrompt: ({ ctx, screen }) => memoryPrompt({ store: facts, ctx, screen, subjects }),
       }),
+    // Quem escreve de fora (WhatsApp, e-mail) fala com este bot, não com o assistente interno:
+    // ele só consulta o que a empresa marcou para clientes na base de conhecimento.
+    pods: () => ({
+      atendimento: createPod<Ctx>({
+        name: 'Atendimento',
+        entryAgentId: 'atendimento',
+        agents: [
+          {
+            id: 'atendimento',
+            name: 'Atendimento',
+            model,
+            tools: [knowledgeTool({ store: knowledge, audience: 'all' })],
+            systemPrompt:
+              `Você atende clientes de ${config.app.description ?? spec.info?.title ?? 'uma empresa'} por mensagem. Responda curto, com educação, só com o que estiver na base de conhecimento. ` +
+              'Sem a resposta, diga que alguém da equipe vai retornar. Nunca invente prazos, preços nem dados de pedidos.',
+          },
+        ],
+      }),
+    }),
+    inboundPod: 'atendimento',
     policies: [{ match: { capability: 'lembrar' }, mode: 'auto', description: 'Guardar uma preferência não precisa de aprovação.' }],
     // Não há rotas Nest para descobrir: as ações vêm do OpenAPI.
     capabilitiesFile: false,
