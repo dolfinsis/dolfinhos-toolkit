@@ -1,6 +1,6 @@
 {
   "name": "@dolfinhos/avatar",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Rostos dos operadores do Dolfinhos em SVG: formas arredondadas em contorno, só com olhos, com expressões.",
   "license": "MIT",
   "keywords": [

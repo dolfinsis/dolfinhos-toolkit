@@ -1,6 +1,6 @@
 {
   "name": "@dolfinhos/providers",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Provedores de IA prontos para o Dolfinhos: DeepSeek, Claude (Anthropic) e ChatGPT (OpenAI), com teste de chave e lista de modelos.",
   "license": "MIT",
   "keywords": [
