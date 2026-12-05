@@ -22,6 +22,49 @@ export interface ConnectorField {
 
 export type ConnectorValues = Record<string, string>;
 
+/** Mensagem que chegou por um conector, igual para qualquer canal. */
+export interface InboundMessage {
+  /** Id da mensagem no provedor (evita responder duas vezes à mesma entrega). */
+  id: string;
+  /** Quem mandou: telefone com DDI ou e-mail. A resposta volta para cá. */
+  from: string;
+  contactName?: string;
+  text: string;
+  /** O que a resposta precisa (ex.: assunto e Message-ID do e-mail). */
+  meta?: Record<string, string>;
+}
+
+/** Pedido de webhook como chegou (corpo cru para conferir assinatura). */
+export interface InboundRequest {
+  method: string;
+  query: Record<string, string | string[] | undefined>;
+  headers: Record<string, string | string[] | undefined>;
+  rawBody?: string | Buffer;
+  body: unknown;
+}
+
+/**
+ * Receber mensagens por um conector: cada uma vira uma conversa com o bot e a
+ * resposta volta pelo mesmo canal (também depois de uma aprovação na caixa).
+ */
+export interface ConnectorInbound {
+  /** Canal que aparece na conversa e na caixa de aprovações (ex.: `whatsapp`, `email`). */
+  channel: string;
+  /** Valores que o servidor gera ao salvar e a pessoa copia para o provedor (ex.: token de verificação). */
+  generated?: string[];
+  /** Recebe com estes dados? (ex.: sem o segredo do app, o conector só envia). Padrão: sim. */
+  active?(values: ConnectorValues): boolean;
+  /** Uma conversa por contato (padrão, o bot lembra o que já foi dito) ou uma por mensagem (e-mail, cada um no seu fio). */
+  conversation?: 'contact' | 'message';
+  /** O que a pessoa copia para o provedor. Em `value`, `{url}` vira o endereço do webhook. */
+  steps(values: ConnectorValues): Array<{ label: string; value: string }>;
+  /** Webhook: confere a origem e devolve a resposta HTTP e as mensagens. */
+  webhook?(request: InboundRequest, values: ConnectorValues): { status: number; body?: string; messages: InboundMessage[] };
+  /** Caixa lida a cada minuto pela fila (ex.: IMAP). Marque como lidas o que devolver. */
+  poll?(values: ConnectorValues): Promise<InboundMessage[]>;
+  reply(values: ConnectorValues, message: InboundMessage, text: string): Promise<void>;
+}
+
 export interface ConnectorDefinition<TCtx extends object = ServerContext> {
   /** Letras minúsculas, números e "-" (ex.: `whatsapp-cloud`). */
   id: string;
@@ -34,6 +77,8 @@ export interface ConnectorDefinition<TCtx extends object = ServerContext> {
   test(values: ConnectorValues): Promise<true | string>;
   /** As ações. `values(ctx)` devolve os dados da empresa de quem pede (só é chamado com o conector ligado). */
   tools(values: (ctx: TCtx) => Promise<ConnectorValues>): DolfinhosTool<TCtx>[];
+  /** Também recebe mensagens (WhatsApp, e-mail). */
+  inbound?: ConnectorInbound;
 }
 
 /** O que fica salvo por empresa. */
@@ -48,6 +93,8 @@ export function defineConnector<TCtx extends object = ServerContext>(definition:
   if (!CONNECTOR_ID.test(definition.id)) throw new Error(`Id de conector inválido: "${definition.id}". Use letras minúsculas, números e "-".`);
   const names = definition.fields.map((f) => f.name);
   if (new Set(names).size !== names.length) throw new Error(`O conector "${definition.id}" repete o nome de um campo.`);
+  const inbound = definition.inbound;
+  if (inbound && !inbound.webhook === !inbound.poll) throw new Error(`O conector "${definition.id}" recebe por webhook ou por leitura (poll), um dos dois.`);
   return definition;
 }
 

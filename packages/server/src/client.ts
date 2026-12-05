@@ -31,6 +31,8 @@ import {
   type ConnectorDefinition,
   type ConnectorField,
   type ConnectorValues,
+  type InboundMessage,
+  type InboundRequest,
   type Fact,
   type FactStore,
   type FactSubject,
@@ -280,6 +282,13 @@ export interface DolfinhosConfig<TCtx extends object = ServerContext> {
    * `createOrchestrator` com `connectorTools(connectors, credentials.store)`.
    */
   connectors?: ConnectorDefinition<any>[];
+  /**
+   * Pod que atende as mensagens que chegam pelos conectores (WhatsApp,
+   * e-mail). Sem ele, os conectores só enviam: quem escreve de fora não pode
+   * cair no assistente interno, que consulta os dados da empresa. Dê a ele só
+   * o que um cliente pode ver (ex.: a base de conhecimento com `audience: 'all'`).
+   */
+  inboundPod?: string;
   /** Também auditar consultas (padrão: só o que muda dados ou fala com alguém). */
   auditReads?: boolean;
   /**
@@ -469,6 +478,12 @@ export interface Dolfinhos<TCtx extends object = ServerContext> {
     /** Liga ou desliga sem apagar os dados. */
     setEnabled(tenantId: string | null, id: string, enabled: boolean, actor?: Actor): Promise<ConnectorView>;
     remove(tenantId: string | null, id: string, actor?: Actor): Promise<void>;
+    /**
+     * Webhook de um conector (`/dolfinhos/inbound/:conector/:empresa`, sem login:
+     * quem confere a origem é o conector, com o segredo da empresa). As
+     * mensagens vão para a fila e a resposta volta pelo mesmo canal.
+     */
+    receive(args: { connector: string; tenant: string; request: InboundRequest }): Promise<{ status: number; body?: string }>;
   };
   /** Provedor e modelos que a empresa usa (com `models` configurado). */
   models: {
@@ -605,6 +620,17 @@ export interface ConnectorView {
   values: Record<string, string>;
   /** Ações que o conector dá aos operadores. */
   actions: Array<{ name: string; title: string }>;
+  /** Recebimento de mensagens, quando o conector recebe. */
+  inbound?: {
+    kind: 'webhook' | 'poll';
+    /** Recebendo agora (ligado, com os dados de receber e, na leitura, com a fila). */
+    active: boolean;
+    /** Caminho do webhook, depois do endereço do Dolfinhos (ex.: `/inbound/whatsapp-cloud/loja-1`). */
+    path: string | null;
+    /** O que copiar para o provedor; `{url}` é o endereço completo do webhook. */
+    steps: Array<{ label: string; value: string }>;
+    note?: string;
+  };
   updatedAt?: string;
 }
 
@@ -1051,6 +1077,11 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       return;
     }
     if (job.type === 'schedule') return runScheduleJob(job);
+    if (job.type === 'connector.poll') return runPollJob(job);
+    if (job.type === 'inbound') {
+      const p = job.payload as { connector: string; message: InboundMessage };
+      return runInbound(job.tenantId, p.connector, p.message);
+    }
     const handler = config.jobs?.[job.type];
     if (!handler) throw new Error(`Dolfinhos: nenhum tratamento para o trabalho do tipo "${job.type}".`);
     await handler(job);
@@ -1140,6 +1171,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       ctx,
     };
     await recordEpisode(prepared, info).catch(report);
+    await deliverInbound(info).catch(report);
     if (result.status === 'awaiting_approval' || source === 'approve') notify('approvals.changed', state.tenantId);
     if (result.events.some((e) => e.type === 'tool.calling' && BOARD_WRITES.has(e.toolName))) notify('board.changed', state.tenantId);
     if (!config.onRunFinished) return;
@@ -1442,7 +1474,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
   }
 
   const connectorActions = new Map<string, Array<{ name: string; title: string }>>();
-  function connectorView(definition: ConnectorDefinition<any>, setup: { enabled: boolean; values: ConnectorValues } | null): ConnectorView {
+  function connectorView(definition: ConnectorDefinition<any>, setup: { enabled: boolean; values: ConnectorValues } | null, tenantId: string | null): ConnectorView {
     if (!connectorActions.has(definition.id)) {
       connectorActions.set(
         definition.id,
@@ -1463,7 +1495,87 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       status: !setup ? 'off' : setup.enabled ? 'on' : 'paused',
       values,
       actions: connectorActions.get(definition.id)!,
+      ...(definition.inbound ? { inbound: inboundView(definition, setup, tenantId) } : {}),
     };
+  }
+
+  function inboundView(definition: ConnectorDefinition<any>, setup: { enabled: boolean; values: ConnectorValues } | null, tenantId: string | null): NonNullable<ConnectorView['inbound']> {
+    const inbound = definition.inbound!;
+    const kind = inbound.webhook ? 'webhook' : 'poll';
+    const ready = !!setup && (!inbound.active || inbound.active(setup.values));
+    const needsQueue = kind === 'poll' && !config.queue;
+    const noPod = !config.inboundPod;
+    return {
+      kind,
+      active: !!setup?.enabled && ready && !needsQueue && !noPod,
+      path: kind === 'webhook' ? `/inbound/${definition.id}/${encodeURIComponent(tenantId ?? NO_TENANT)}` : null,
+      steps: ready ? inbound.steps(setup!.values) : [],
+      ...(noPod ? { note: 'Só envia: a aplicação não definiu quem atende as mensagens que chegam (inboundPod).' } : needsQueue ? { note: 'Para receber, o servidor precisa da fila (queue).' } : setup && !ready ? { note: 'Só envia: preencha os campos de receber para responder às mensagens que chegam.' } : {}),
+    };
+  }
+
+  /** Próximo minuto cheio: as leituras de uma empresa caem sempre no mesmo horário e a chave da fila evita duplicar. */
+  const nextMinute = () => new Date((Math.floor(Date.now() / 60_000) + 1) * 60_000);
+
+  function enqueuePoll(tenantId: string | null, connector: string, runAt: Date) {
+    return config.queue!.enqueue({
+      type: 'connector.poll',
+      tenantId,
+      runAt,
+      maxAttempts: 1,
+      payload: { connector },
+      key: `poll:${tenantId ?? ''}:${connector}:${runAt.getTime() / 60_000}`,
+    });
+  }
+
+  async function enqueueInbound(tenantId: string | null, connector: string, message: InboundMessage) {
+    if (!config.queue) {
+      // Sem fila, roda fora do pedido do provedor (que precisa da resposta na hora).
+      void runInbound(tenantId, connector, message).catch(report);
+      return;
+    }
+    await config.queue.enqueue({ type: 'inbound', tenantId, payload: { connector, message: { ...message } }, key: `inbound:${tenantId ?? ''}:${connector}:${message.id}` });
+  }
+
+  /** Uma mensagem que chegou: conversa com o bot como o ator de serviço do conector. */
+  async function runInbound(tenantId: string | null, connector: string, message: InboundMessage) {
+    const definition = config.connectors?.find((d) => d.id === connector);
+    const setup = definition?.inbound && config.credentials ? await readConnector(config.credentials.store, tenantId, connector) : null;
+    if (!definition?.inbound || !setup?.enabled || !config.inboundPod) return;
+    const { memory: store } = requireRuntime();
+    const contact = `inbound:${connector}:${tenantId ?? NO_TENANT}:${message.from}`.slice(0, 150);
+    let sessionKey = definition.inbound.conversation === 'message' ? `${contact}:${message.id}`.slice(0, 200) : contact;
+    if (sessionKey === contact) {
+      // Conversa esperando aprovação: a mensagem nova vai para outra, para não descartar o pedido.
+      const current = await store.load(contact);
+      if (current?.pending || (current?.runningUntil && Date.parse(current.runningUntil) > Date.now())) sessionKey = `${contact}:${message.id}`.slice(0, 200);
+    }
+    const actor: Actor = { type: 'service', id: `conector:${connector}`, tenantId };
+    const meta = { canal: definition.inbound.channel, contato: message.contactName ?? message.from, de: message.from, inbound: { connector, message } };
+    const ctx = await serviceCtx({ tenantId, actor, channel: 'bot', meta });
+    await runToResult({ message: message.text.slice(0, 7900) }, ctx, { source: 'chat', sessionKey, pod: config.inboundPod, meta });
+  }
+
+  async function runPollJob(job: Job) {
+    const { connector } = job.payload as { connector: string };
+    const definition = config.connectors?.find((d) => d.id === connector);
+    const setup = definition?.inbound?.poll && config.credentials ? await readConnector(config.credentials.store, job.tenantId, connector) : null;
+    // Desligado ou sem os dados de receber: a série para aqui (volta ao ligar de novo).
+    if (!definition?.inbound?.poll || !setup?.enabled || !config.inboundPod || (definition.inbound.active && !definition.inbound.active(setup.values))) return;
+    await enqueuePoll(job.tenantId, connector, nextMinute());
+    for (const message of await definition.inbound.poll(setup.values)) await enqueueInbound(job.tenantId, connector, message);
+  }
+
+  /** A resposta do bot volta pelo canal de onde veio a mensagem (também depois de uma aprovação). */
+  async function deliverInbound(info: RunFinishedInfo<TCtx>) {
+    const inbound = info.meta?.inbound as { connector?: string; message?: InboundMessage } | undefined;
+    const text = info.result.status === 'completed' ? info.result.text.trim() : '';
+    // Só conversas abertas pelo próprio conector: ninguém manda mensagem em nome da empresa pondo `inbound` no meta.
+    if (!inbound?.connector || !inbound.message || !text || info.actor?.type !== 'service' || info.actor.id !== `conector:${inbound.connector}`) return;
+    const definition = config.connectors?.find((d) => d.id === inbound.connector);
+    const setup = definition?.inbound && config.credentials ? await readConnector(config.credentials.store, info.tenantId, inbound.connector) : null;
+    if (!definition?.inbound || !setup?.enabled) return;
+    await definition.inbound.reply(setup.values, inbound.message, text);
   }
 
   /** Confere os campos; segredo em branco reaproveita o salvo. */
@@ -1967,7 +2079,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         const updated = new Map((await config.credentials!.store.list(tenantId)).map((c) => [c.name, c.updatedAt]));
         return Promise.all(
           config.connectors.map(async (d) => {
-            const view = connectorView(d, await readConnector(config.credentials!.store, tenantId, d.id));
+            const view = connectorView(d, await readConnector(config.credentials!.store, tenantId, d.id), tenantId);
             const at = updated.get(connectorKey(d.id));
             return at ? { ...view, updatedAt: at } : view;
           }),
@@ -1986,10 +2098,14 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         if (!takeAttempt(tenantId, config.credentials!.maxAttempts ?? 10)) throw new ConnectorValidationError('Muitos testes em pouco tempo. Espere alguns minutos e tente de novo.');
         const checked = await definition.test(merged);
         if (checked !== true) throw new ConnectorValidationError(checked);
+        // Tokens que o servidor gera para o provedor (ex.: verificação do webhook) continuam os mesmos ao editar.
+        const saved = await readConnector(config.credentials!.store, tenantId, id);
+        for (const name of definition.inbound?.generated ?? []) merged[name] = saved?.values[name] ?? Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString('base64url');
         const setup = { enabled: true, values: merged };
         await config.credentials!.store.set(tenantId, connectorKey(id), JSON.stringify(setup), actor?.id);
         await auditCredential(tenantId, actor, connectorKey(id), 'update', { conector: id, situacao: 'ligado' });
-        return connectorView(definition, setup);
+        if (definition.inbound?.poll && config.queue) await enqueuePoll(tenantId, id, nextMinute());
+        return connectorView(definition, setup, tenantId);
       },
       async setEnabled(tenantId, id, enabled, actor) {
         const definition = connectorDefinition(id);
@@ -1998,12 +2114,24 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         const setup = { ...saved, enabled };
         await config.credentials!.store.set(tenantId, connectorKey(id), JSON.stringify(setup), actor?.id);
         await auditCredential(tenantId, actor, connectorKey(id), 'update', { conector: id, situacao: enabled ? 'ligado' : 'desligado' });
-        return connectorView(definition, setup);
+        if (enabled && definition.inbound?.poll && config.queue) await enqueuePoll(tenantId, id, nextMinute());
+        return connectorView(definition, setup, tenantId);
       },
       async remove(tenantId, id, actor) {
         connectorDefinition(id);
         await config.credentials!.store.remove(tenantId, connectorKey(id));
         await auditCredential(tenantId, actor, connectorKey(id), 'delete', { conector: id });
+      },
+      async receive({ connector, tenant, request }) {
+        const tenantId = tenant === NO_TENANT ? null : tenant;
+        const definition = config.connectors?.find((d) => d.id === connector);
+        const webhook = definition?.inbound?.webhook;
+        if (!webhook || tenant.length > 200 || !config.credentials || !config.inboundPod) return { status: 404 };
+        const setup = await readConnector(config.credentials.store, tenantId, connector);
+        if (!setup?.enabled || (definition.inbound!.active && !definition.inbound!.active(setup.values))) return { status: 404 };
+        const out = webhook(request, setup.values);
+        for (const message of out.messages) await enqueueInbound(tenantId, connector, message);
+        return { status: out.status, ...(out.body !== undefined ? { body: out.body } : {}) };
       },
     },
 

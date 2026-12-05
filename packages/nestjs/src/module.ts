@@ -16,6 +16,7 @@ import {
   type TriggerDefinition,
 } from '@dolfinhos/server';
 import {
+  All,
   Body,
   type CanActivate,
   Controller,
@@ -165,6 +166,8 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
    * `connectorTools(connectors, credentials.store)`.
    */
   connectors?: NonNullable<Parameters<typeof createDolfinhos>[0]['connectors']>;
+  /** Pod que atende as mensagens que chegam pelos conectores. Padrão: o principal. */
+  inboundPod?: string;
   /**
    * Como a memória chama a própria pessoa que está no painel, para ela ver e
    * apagar as preferências dela. Padrão: `{ type: 'user', id: actor.id }`.
@@ -309,6 +312,7 @@ export class DolfinhosService implements OnApplicationBootstrap, OnApplicationSh
       ...(options.operators ? { operators: options.operators } : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
       ...(options.connectors ? { connectors: options.connectors } : {}),
+      ...(options.inboundPod ? { inboundPod: options.inboundPod } : {}),
       ...(options.models ? { models: options.models } : {}),
       ...(options.pricing ? { pricing: options.pricing } : {}),
       ...(options.policies ? { policies: options.policies } : {}),
@@ -498,6 +502,34 @@ function json(res: unknown, status: number, body: unknown) {
 
 const UNAUTHORIZED = { error: { code: 'unauthorized', message: 'Não autenticado.' } };
 const FORBIDDEN = { error: { code: 'forbidden', message: 'Só quem administra a empresa pode fazer isso.' } };
+
+/**
+ * Webhooks dos conectores (WhatsApp…): sem login e sem os guards do módulo,
+ * porque quem chama é o provedor. Quem confere a origem é o conector, com o
+ * segredo da empresa (assinatura da Meta, token da Evolution). Com um guard
+ * global na aplicação, libere `/<caminho>/inbound/*` nele.
+ */
+function createInboundController(path: string) {
+  @AiIgnore()
+  @Controller(`${path}/inbound`)
+  class DolfinhosInboundController {
+    constructor(@Inject(DolfinhosService) private readonly service: DolfinhosService) {}
+
+    @All(':connector/:tenant')
+    async receive(@Req() req: any, @Res() res: unknown, @Param('connector') connector: string, @Param('tenant') tenant: string) {
+      const out = await this.service.client.connectors.receive({
+        connector,
+        tenant,
+        // O corpo cru vem do `rawBody: true` do NestFactory (a Meta assina os bytes exatos).
+        request: { method: req.method, query: req.query ?? {}, headers: req.headers ?? {}, ...(req.rawBody !== undefined ? { rawBody: req.rawBody } : {}), body: req.body },
+      });
+      const r = nodeResponse(res);
+      r.writeHead(out.status, { 'content-type': 'text/plain; charset=utf-8' });
+      r.end(out.body ?? '');
+    }
+  }
+  return DolfinhosInboundController;
+}
 
 function createController(path: string, guards: Array<CanActivate | Function>) {
   @AiIgnore()
@@ -1177,7 +1209,7 @@ export class DolfinhosModule {
       imports: [DiscoveryModule],
       providers: [{ provide: DOLFINHOS_OPTIONS, useValue: options }, DolfinhosService],
       exports: [DolfinhosService],
-      controllers: options.path === false ? [] : [createController(options.path ?? 'dolfinhos', options.guards ?? [])],
+      controllers: options.path === false ? [] : [createController(options.path ?? 'dolfinhos', options.guards ?? []), createInboundController(options.path ?? 'dolfinhos')],
     };
   }
 }
