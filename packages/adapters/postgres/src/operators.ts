@@ -71,10 +71,11 @@ export function createPostgresOperatorStore(options: PostgresGovernanceOptions):
               values,
             )
           : await client.query(
-              `update ${schema}.operators set status = $4, data = $5::jsonb, version = version + 1, updated_at = now()
-               where tenant_key = $1 and id = $2 and version = $6
+              // Sem o tenant_id ($3 do insert): o Postgres recusa parâmetro que a consulta não usa.
+              `update ${schema}.operators set status = $3, data = $4::jsonb, version = version + 1, updated_at = now()
+               where tenant_key = $1 and id = $2 and version = $5
                returning *`,
-              [...values, expectedVersion],
+              [values[0], id, status, values[4], expectedVersion],
             );
       if (!rows[0]) throw new OperatorConflictError(id);
       return fromRow(rows[0]);
