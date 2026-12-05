@@ -1,5 +1,8 @@
 import 'reflect-metadata';
-import { createModelRouter, createInMemoryAdapter, createInMemoryAuditStore, createInMemoryCredentialStore, createInMemoryFactStore, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
+import { createModelRouter, createInMemoryCatalogStore, createInMemoryOperatorStore, createInMemoryAdapter, createInMemoryAuditStore, createInMemoryCredentialStore, createInMemoryFactStore,
+  createInMemoryMemoryItemStore,
+  createInMemoryTaskStore,
+  createInMemoryJobQueue, createInMemoryKnowledgeStore, createInMemorySettingsStore, createPod, createSSEParser, type DolfinhosEvent } from '@dolfinhos/core';
 import { Body, type CanActivate, Controller, Delete, Get, type ExecutionContext, Injectable, Module, Param, Patch, Post, Query, Req, SetMetadata, Sse, UnauthorizedException } from '@nestjs/common';
 import { APP_GUARD, NestFactory, Reflector } from '@nestjs/core';
 import type { INestApplication } from '@nestjs/common';
@@ -100,6 +103,12 @@ const options: DolfinhosModuleOptions<Ctx> = {
   audit: createInMemoryAuditStore(),
   knowledge: createInMemoryKnowledgeStore(),
   facts: createInMemoryFactStore(),
+  memoryItems: createInMemoryMemoryItemStore(),
+  board: createInMemoryTaskStore(),
+  queue: createInMemoryJobQueue(),
+  worker: { pollMs: 20 },
+  operators: createInMemoryOperatorStore(),
+  catalog: createInMemoryCatalogStore(),
   credentials: { store: credentialStore, providers: { deepseek: { label: 'DeepSeek', validate: async (v) => (v.endsWith('ok') ? true : 'Chave recusada pelo provedor.') } } },
   models: createModelRouter({
     providers: { deepseek: { label: 'DeepSeek', model: () => scriptedModel([]), listModels: async () => [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }] } },
@@ -238,6 +247,36 @@ describe('administração', () => {
     expect(audit[0]).toMatchObject({ capability: 'items_create', decision: 'approved', decidedBy: { id: 'ana' } });
   });
 
+  it('operadores: todos veem os ativos, só quem administra cria e edita', async () => {
+    const get = (user: string) => fetch(base + '/dolfinhos/operators', { headers: { authorization: `Bearer ${user}` } });
+    const created = await post('/dolfinhos/operators', { name: 'Cobrança', role: 'Financeiro', status: 'proposed', capabilities: [{ tags: ['financeiro'] }] });
+    expect(created.status).toBe(200);
+    expect(created.json).toMatchObject({ id: 'cobranca', status: 'proposed', createdBy: { id: 'ana' } });
+    expect((await (await get('ana:ADMIN')).json()).map((o: { id: string }) => o.id)).toEqual(['chefe', 'cobranca']);
+    expect((await (await get('bia:AGENT')).json()).map((o: { id: string }) => o.id)).toEqual(['chefe']);
+    expect((await fetch(base + '/dolfinhos/operators', { method: 'POST', headers: { authorization: 'Bearer bia:AGENT', 'content-type': 'application/json' }, body: '{}' })).status).toBe(403);
+    expect((await post('/dolfinhos/operators', { name: '' })).status).toBe(400);
+    expect((await post('/dolfinhos/operators', { id: 'cobranca', version: 1, name: 'Cobrança', role: 'Financeiro', status: 'active' })).json).toMatchObject({ status: 'active', version: 2 });
+    expect((await post('/dolfinhos/operators', { id: 'cobranca', version: 1, name: 'x', role: 'y' })).status).toBe(409);
+
+    expect((await fetch(base + '/dolfinhos/operators/stats', { headers: { authorization: 'Bearer bia:AGENT' } })).status).toBe(403);
+    expect((await fetch(base + '/dolfinhos/operators/stats?from=ontem', { headers: { authorization: 'Bearer ana:ADMIN' } })).status).toBe(400);
+    const stats = await (await fetch(base + '/dolfinhos/operators/stats', { headers: { authorization: 'Bearer ana:ADMIN' } })).json();
+    expect((await fetch(base + '/dolfinhos/reports', { headers: { authorization: 'Bearer bia:AGENT' } })).status).toBe(403);
+    expect(await (await fetch(base + '/dolfinhos/reports?schedule=vendas&limit=5', { headers: { authorization: 'Bearer ana:ADMIN' } })).json()).toEqual([]);
+    expect(stats.operators.find((o: { operatorId: string }) => o.operatorId === 'cobranca')).toMatchObject({ actions: 0, tasksDone: 0, avgTaskMs: null, usage: { cost: 0 } });
+
+    expect((await fetch(base + '/dolfinhos/evals/run', { method: 'POST', headers: { authorization: 'Bearer bia:AGENT', 'content-type': 'application/json' }, body: '{}' })).status).toBe(403);
+    expect((await post('/dolfinhos/evals/run', { version: 9 })).status).toBe(400);
+    expect((await post('/dolfinhos/evals/record', {})).status).toBe(400);
+    expect((await post('/dolfinhos/evals/record', { sessionId: 'nao-existe' })).status).toBe(404);
+    expect((await fetch(base + '/dolfinhos/capabilities/changes', { headers: { authorization: 'Bearer bia:AGENT' } })).status).toBe(403);
+    // Primeira subida: só a foto, nenhuma mudança ainda.
+    expect(await (await fetch(base + '/dolfinhos/capabilities/changes', { headers: { authorization: 'Bearer ana:ADMIN' } })).json()).toEqual({ history: [], operators: [] });
+    const evalCase = { version: 1, name: 'oi', recordedAt: '2026-12-01T00:00:00.000Z', messages: ['oi'], steps: [{ text: 'Olá!', toolCalls: [] }], results: {}, expected: [] };
+    expect((await post('/dolfinhos/evals/run', evalCase)).json).toMatchObject({ name: 'oi', passed: true, differences: [] });
+  });
+
   it('base de conhecimento só para quem administra; cada pessoa vê e apaga a própria memória', async () => {
     const get = (path: string, user = 'ana:ADMIN') => fetch(base + path, { headers: { authorization: `Bearer ${user}` } });
     const del = (path: string, user = 'ana:ADMIN') => fetch(base + path, { method: 'DELETE', headers: { authorization: `Bearer ${user}` } });
@@ -259,6 +298,54 @@ describe('administração', () => {
     expect((await del(`/dolfinhos/facts/${contact.id}`, 'bia:AGENT')).status).toBe(403);
     expect((await del(`/dolfinhos/facts/${mine.id}`, 'bia:AGENT')).status).toBe(200);
     expect((await del(`/dolfinhos/facts/${mine.id}`, 'bia:AGENT')).status).toBe(404);
+
+    // Agenda: grava pelas configurações e mostra o próximo horário.
+    const put0 = (body: unknown, user = 'ana:ADMIN') => fetch(base + '/dolfinhos/settings', { method: 'PUT', headers: { authorization: `Bearer ${user}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect((await put0({ rules: [], schedules: [{ id: 'resumo', cron: '0 8 * * 1-5', instruction: 'Resuma os chamados abertos.' }] })).status).toBe(200);
+    expect((await put0({ rules: [], schedules: [{ id: 'resumo', cron: 'todo dia', instruction: 'Resuma os chamados abertos.' }] })).status).toBe(400);
+    expect((await get('/dolfinhos/schedules', 'bia:AGENT')).status).toBe(403);
+    const upcoming = await (await get('/dolfinhos/schedules')).json();
+    expect(upcoming).toEqual([{ id: 'resumo', nextRunAt: expect.stringMatching(/T11:00:00.000Z$/) }]);
+    expect(await options.queue!.list({ type: 'schedule' })).toMatchObject([{ runAt: upcoming[0].nextRunAt }]);
+    await put0({ rules: [] });
+
+    // Memória de processos: quem administra revisa; cada pessoa vê e apaga só o que vale para ela.
+    expect((await get('/dolfinhos/memory-items', 'bia:AGENT')).status).toBe(403);
+    expect((await post('/dolfinhos/memory-items', { kind: 'restriction', title: 'Boleto', text: 'Nunca por WhatsApp' }, 'bia:AGENT')).status).toBe(403);
+    expect((await post('/dolfinhos/memory-items', { kind: 'restriction', title: 'Boleto', text: 'Nunca por WhatsApp', deny: {} })).status).toBe(400);
+    const rule = await post('/dolfinhos/memory-items', { kind: 'restriction', title: 'Boleto', text: 'Nunca enviar boleto por WhatsApp', status: 'proposed' });
+    expect(rule.json).toMatchObject({ status: 'proposed', createdBy: { id: 'ana' } });
+    expect((await post('/dolfinhos/memory-items', { ...rule.json, status: 'active' })).json).toMatchObject({ id: rule.json.id, status: 'active' });
+    const pref = await post('/dolfinhos/memory-items', { kind: 'preference', scope: { type: 'user', id: 'bia' }, title: 'Resumo', text: 'Resumo em tópicos' });
+    expect((await (await get('/dolfinhos/memory-items?mine=1', 'bia:AGENT')).json()).map((i: { title: string }) => i.title)).toEqual(['Resumo']);
+    expect((await (await get('/dolfinhos/memory-items?kind=restriction')).json()).map((i: { title: string }) => i.title)).toEqual(['Boleto']);
+    expect((await del(`/dolfinhos/memory-items/${rule.json.id}`, 'bia:AGENT')).status).toBe(403);
+    expect((await del(`/dolfinhos/memory-items/${pref.json.id}`, 'bia:AGENT')).status).toBe(200);
+    expect((await del(`/dolfinhos/memory-items/${pref.json.id}`)).status).toBe(404);
+
+    // Aviso ao vivo: a tela aberta fica sabendo que o quadro mudou, sem conteúdo.
+    const live = new AbortController();
+    const stream = await fetch(base + '/dolfinhos/stream', { headers: { authorization: 'Bearer bia:AGENT' }, signal: live.signal });
+    expect(stream.headers.get('content-type')).toContain('text/event-stream');
+    const liveReader = stream.body!.getReader();
+    expect(new TextDecoder().decode((await liveReader.read()).value)).toBe(': ok\n\n');
+    const liveTask = await post('/dolfinhos/board', { title: 'Aviso ao vivo' });
+    expect(new TextDecoder().decode((await liveReader.read()).value)).toBe(`event: board.changed\ndata: {"task":"${liveTask.json.id}"}\n\n`);
+    live.abort();
+    await post('/dolfinhos/board', { id: liveTask.json.id, version: liveTask.json.version, status: 'cancelled' });
+    expect((await fetch(base + '/dolfinhos/stream')).status).toBe(401);
+
+    // Quadro: qualquer pessoa da equipe cria tarefas para pessoas e mexe nas dela; passar para operador é de quem administra.
+    expect((await post('/dolfinhos/board', { title: 'Conferir caixa', assignee: { type: 'operator', id: 'financeiro' } }, 'bia:AGENT')).status).toBe(403);
+    const myTask = await post('/dolfinhos/board', { title: 'Ligar para o fornecedor', assignee: { type: 'user', id: 'bia' } }, 'bia:AGENT');
+    expect(myTask.json).toMatchObject({ status: 'open', createdBy: { id: 'bia' } });
+    const others = await post('/dolfinhos/board', { title: 'Revisar contrato', assignee: { type: 'user', id: 'ana' } });
+    expect((await post('/dolfinhos/board', { id: others.json.id, version: others.json.version, status: 'done' }, 'bia:AGENT')).status).toBe(403);
+    const closed = await post('/dolfinhos/board', { id: myTask.json.id, version: myTask.json.version, status: 'done', note: 'Combinado para sexta' }, 'bia:AGENT');
+    expect(closed.json).toMatchObject({ status: 'done', notes: [{ by: 'bia', text: 'Combinado para sexta' }] });
+    expect((await post('/dolfinhos/board', { id: myTask.json.id, version: myTask.json.version, status: 'open' }, 'bia:AGENT')).status).toBe(409);
+    expect((await (await get('/dolfinhos/board?mine=1', 'bia:AGENT')).json())).toEqual([]);
+    expect((await (await get('/dolfinhos/board?status=all', 'bia:AGENT')).json()).map((t: { title: string }) => t.title).sort()).toEqual(['Aviso ao vivo', 'Ligar para o fornecedor', 'Revisar contrato']);
 
     const put = (path: string, body: unknown, user = 'ana:ADMIN') => fetch(base + path, { method: 'PUT', headers: { authorization: `Bearer ${user}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     expect((await get('/dolfinhos/credentials', 'bia:AGENT')).status).toBe(403);

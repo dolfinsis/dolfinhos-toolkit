@@ -22,7 +22,7 @@ export interface GenerateResult {
   failed: string[];
 }
 
-async function request(fetchImpl: typeof fetch, url: string, token: string, init: RequestInit = {}) {
+export async function request(fetchImpl: typeof fetch, url: string, token: string, init: RequestInit = {}) {
   const res = await fetchImpl(url, { ...init, headers: { authorization: token.startsWith('Bearer ') ? token : `Bearer ${token}`, 'content-type': 'application/json' } });
   const body = await res.json().catch(() => null);
   if (!res.ok) {
@@ -72,4 +72,22 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
 function pick(entry: Entry | undefined, keys: string[]) {
   if (!entry) return {};
   return Object.fromEntries(keys.filter((k) => k in entry).map((k) => [k, entry[k]]));
+}
+
+export interface CheckResult {
+  /** Ações da aplicação sem título e descrição no arquivo. */
+  missing: string[];
+  /** Entradas do arquivo que não existem mais na aplicação. */
+  obsolete: string[];
+}
+
+/** Para o CI: compara o arquivo com as ações da aplicação, sem chamar a IA nem escrever nada. */
+export async function checkCatalog(options: Pick<GenerateOptions, 'url' | 'token' | 'current' | 'fetch'>): Promise<CheckResult> {
+  const base = options.url.replace(/\/$/, '');
+  const listed = (await request(options.fetch ?? fetch, `${base}/capabilities`, options.token)) as Array<{ name: string }>;
+  const names = listed.map((c) => c.name);
+  return {
+    missing: names.filter((n) => !options.current[n]).sort(),
+    obsolete: Object.keys(options.current).filter((n) => !names.includes(n)).sort(),
+  };
 }

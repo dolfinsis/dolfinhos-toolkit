@@ -339,6 +339,31 @@
   accent-color: var(--dlf-accent);
 }
 
+/* Itens lado a lado que quebram linha (escolhas, prévias) */
+.dlf-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+/* Rosto + nome do operador */
+.dlf-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+/* Escolha com desenho (rosto, cor): centralizado na linha */
+.dlf-pick {
+  align-items: center;
+}
+
+.dlf-pick input {
+  margin-top: 0;
+}
+
 /* Listas */
 .dlf-list {
   list-style: none;
@@ -393,6 +418,17 @@
 
 .dlf-details summary:hover {
   color: var(--dlf-fg);
+}
+
+/* Relatório: o título é o conteúdo principal, não um "ver mais". */
+.dlf-report > summary {
+  color: var(--dlf-fg);
+  font-size: inherit;
+  width: auto;
+}
+
+.dlf-report .dlf-artifact {
+  max-width: 44rem;
 }
 
 .dlf-dl {
@@ -503,7 +539,17 @@
   white-space: nowrap;
 }
 
-.dlf-table tr:last-child td {
+/* Cabeçalho de linha (o nome na primeira coluna): lê como célula comum. */
+.dlf-table tbody th {
+  font-size: inherit;
+  font-weight: 500;
+  color: inherit;
+  background: none;
+  white-space: normal;
+}
+
+.dlf-table tr:last-child td,
+.dlf-table tr:last-child th {
   border-bottom: 0;
 }
 
@@ -589,4 +635,26 @@
 .dlf-link:hover,
 .dlf-link-button:hover {
   text-decoration-thickness: 2px;
+}
+
+/* Conectores: o que colar no provedor para receber mensagens. */
+.dlf-inbound {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.dlf-copy {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.dlf-copy .dlf-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.dlf-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.875rem;
 }

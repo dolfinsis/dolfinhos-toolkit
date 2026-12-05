@@ -1,8 +1,11 @@
 import { jsonSchema, stepCountIs, streamText, tool as aiTool, type JSONValue, type ModelMessage, type ToolSet } from 'ai';
+import { ARTIFACT, isWithArtifact } from './analysis.js';
 import type { PendingApproval, QueuedToolCall } from './memory.js';
+import type { Artifact } from './protocol.js';
 import { buildWorker, DIRECTIVE, isDirective, type ApprovedPlan, type CatalogEntry, type Directive, type DynamicAgentSpec } from './orchestrator.js';
 import { handoffToolName, resolvePrompt, resolveValue, type AgentConfig, type Pod, type PromptArgs } from './pod.js';
 import { redactSecrets } from './credentials.js';
+import { startSpan, withSpan, type TelemetryAttributes, type TelemetryTracer } from './telemetry.js';
 import type { DolfinhosEvent, ModelUsage, RunErrorCode, RunUsage } from './protocol.js';
 import { capabilityInfo, decideWithTenant, DEFAULT_POLICIES, toolRules, type Actor, type PolicyDecision, type PolicyRule, type PolicyRuleData } from './policy.js';
 import { HANDOFF_PREFIX, modelInputSchema, type CapabilityKind, type DolfinhosTool, type RiskLevel, type ScreenContext, type ServerContext } from './tool.js';
@@ -51,6 +54,8 @@ export interface RunPodInput<TCtx extends object = ServerContext> {
   agents?: DynamicAgentSpec[];
   /** Plano aprovado em andamento. Uma nova mensagem do usuário o encerra. */
   plan?: ApprovedPlan | null;
+  /** Tracer do OpenTelemetry: um span por chamada de ferramenta, filho do span ativo. */
+  tracer?: TelemetryTracer;
 }
 
 /** Uma decisão sobre uma capacidade: o que foi pedido, quem decidiu e no que deu. */
@@ -72,7 +77,8 @@ export interface AuditEntry {
   status: 'success' | 'error' | 'rejected' | 'denied';
   error?: string;
   /** Quem aprovou ou recusou, quando foi alguém além do dono da sessão. */
-  decidedBy?: Actor;
+  decidedBy?: Actor;  /** Operador cadastrado que pediu a ação. */
+  operatorId?: string;
 }
 
 export interface RunResult {
@@ -128,6 +134,13 @@ export async function* runPod<TCtx extends object = ServerContext>(
   let catalogCache: Promise<CatalogEntry[]> | undefined;
 
   let spawnedThisRun = 0;
+  /** Ações (não consultas) de cada agente com `maxActions` nesta execução. */
+  const actionsBy = new Map<string, number>();
+  /** Situação e decisão de cada chamada, para o span dela (só com `tracer`). */
+  const traced = new Map<string, { status?: string; decision?: string; ran?: boolean }>();
+  const note = (toolCallId: string, info: { status?: string; decision?: string }) => {
+    if (input.tracer) traced.set(toolCallId, { ...traced.get(toolCallId), ...info });
+  };
 
   let agent = getAgent(input.activeAgentId ?? '') ?? getAgent(pod.entryAgentId)!;
   // Mensagem nova não é para o especialista de uma tarefa anterior: volta para quem o criou.
@@ -153,7 +166,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
   });
   const runError = (code: RunErrorCode, message: string): CoreEvent => ({ type: 'run.error', code, message });
 
-  yield { type: 'agent.active', agentId: agent.id, agentName: agent.name };
+  yield { type: 'agent.active', agentId: agent.id, agentName: agent.name, ...(agent.operatorId ? { operatorId: agent.operatorId } : {}) };
 
   if (input.approval) {
     const pending = input.pending;
@@ -236,8 +249,10 @@ export async function* runPod<TCtx extends object = ServerContext>(
         // canExecute, refine assíncrono ou requiresApproval que lançam viram erro da tool.
         yield* settle(call, 'error', { error: errorMessage(error) });
         await audit(call, toolOf(call), { decision: 'failed', status: 'error', input: call.input, error: errorMessage(error) });
+        traceUnrun(call, 'done');
         continue;
       }
+      traceUnrun(call, outcome.type);
       if (outcome.type === 'pause') {
         const pending: PendingApproval = {
           executionId: outcome.executionId,
@@ -270,6 +285,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
           type: 'agent.active',
           agentId: agent.id,
           agentName: agent.name,
+          ...(agent.operatorId ? { operatorId: agent.operatorId } : {}),
           fromAgentId: handoff.fromAgentId,
           ...(handoff.reason ? { reason: handoff.reason } : {}),
         };
@@ -307,6 +323,38 @@ export async function* runPod<TCtx extends object = ServerContext>(
 
   // --- funções internas -----------------------------------------------------
 
+  function toolSpanAttributes(call: QueuedToolCall): TelemetryAttributes {
+    const operatorId = getAgent(call.agentId)?.operatorId;
+    return {
+      'gen_ai.operation.name': 'execute_tool',
+      'gen_ai.tool.name': call.toolName,
+      'gen_ai.tool.call.id': call.toolCallId,
+      'dolfinhos.agent.id': call.agentId,
+      ...(operatorId ? { 'dolfinhos.operator.id': operatorId } : {}),
+    };
+  }
+
+  /** Roda a ferramenta num span ativo: o que a aplicação medir lá dentro fica como filho. */
+  function runTraced<T>(call: QueuedToolCall, decision: string, fn: () => Promise<T>) {
+    traced.set(call.toolCallId, { ran: true });
+    return withSpan(input.tracer, `execute_tool ${call.toolName}`, { ...toolSpanAttributes(call), 'dolfinhos.tool.decision': decision }, async (span) => {
+      const output = await fn();
+      span?.setAttribute('dolfinhos.tool.status', 'success');
+      return output;
+    });
+  }
+
+  /** Chamada que não chegou a rodar (barrada, inválida, esperando aprovação): um span curto com o motivo. */
+  function traceUnrun(call: QueuedToolCall, outcome: CallOutcome['type']) {
+    const info = traced.get(call.toolCallId);
+    traced.delete(call.toolCallId);
+    if (!input.tracer || info?.ran || outcome === 'handoff') return;
+    const span = startSpan(input.tracer, `execute_tool ${call.toolName}`, toolSpanAttributes(call))!;
+    const status = outcome === 'pause' ? 'awaiting_approval' : (info?.status ?? 'error');
+    span.setAttributes({ 'dolfinhos.tool.status': status, ...(info?.decision ? { 'dolfinhos.tool.decision': info.decision } : {}) });
+    span.end();
+  }
+
   function completed(status: 'completed' | 'awaiting_approval'): CoreEvent {
     return { type: 'run.completed', status, usage: { ...usage }, durationMs: Date.now() - started };
   }
@@ -338,12 +386,15 @@ export async function* runPod<TCtx extends object = ServerContext>(
     tool: DolfinhosTool<TCtx> | undefined,
     entry: Pick<AuditEntry, 'decision' | 'status' | 'input'> & { rule?: string; error?: string; decidedBy?: Actor },
   ) {
+    note(call.toolCallId, { decision: entry.decision });
     if (!input.onAudit || !tool) return;
     const info = capabilityInfo(tool);
+    const operatorId = getAgent(call.agentId)?.operatorId;
     try {
       await input.onAudit({
         at: new Date().toISOString(),
         agentId: call.agentId,
+        ...(operatorId ? { operatorId } : {}),
         toolCallId: call.toolCallId,
         capability: info.name,
         kind: info.kind,
@@ -448,8 +499,10 @@ export async function* runPod<TCtx extends object = ServerContext>(
     call: QueuedToolCall,
     status: 'success' | 'error' | 'rejected',
     output: unknown,
+    artifact?: Artifact,
   ): Generator<CoreEvent, void> {
     const value = limitSize(toJsonValue(output));
+    note(call.toolCallId, { status });
     messages.push({
       role: 'tool',
       content: [
@@ -458,7 +511,8 @@ export async function* runPod<TCtx extends object = ServerContext>(
           toolCallId: call.toolCallId,
           toolName: call.toolName,
           output: { type: 'json', value },
-          providerOptions: { dolfinhos: { status } },
+          // O artefato fica guardado junto para o histórico; o modelo vê só `value`.
+          providerOptions: { dolfinhos: { status, ...(artifact ? { artifact: toJsonValue(artifact) } : {}) } },
         },
       ],
     });
@@ -471,6 +525,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
       ...(title ? { title } : {}),
       status,
       output: value,
+      ...(artifact ? { artifact } : {}),
     };
   }
 
@@ -539,6 +594,17 @@ export async function* runPod<TCtx extends object = ServerContext>(
       return { type: 'done' };
     }
 
+    if (owner.maxActions && capabilityInfo(tool).kind !== 'read') {
+      const done = actionsBy.get(owner.id) ?? 0;
+      if (done >= owner.maxActions) {
+        const reason = `Limite de ${owner.maxActions} ações por vez atingido. Conclua a tarefa e diga o que ficou faltando.`;
+        yield* settle(call, 'error', { denied: true, reason });
+        await audit(call, tool, { decision: 'denied', status: 'denied', input: parsed.data, error: reason });
+        return { type: 'done' };
+      }
+      actionsBy.set(owner.id, done + 1);
+    }
+
     // Um plano aprovado vale como aprovação para as ações que ele listou.
     const planRule = !preApproved && decision.mode === 'ask' ? await takeFromPlan(tool, decision) : undefined;
     if (planRule) {
@@ -577,19 +643,23 @@ export async function* runPod<TCtx extends object = ServerContext>(
       args: parsed.data,
     };
     try {
-      const output = await tool.execute(parsed.data, ctx, {
-        agentId: owner.id,
-        toolCallId: call.toolCallId,
-        screen,
-        ...(abortSignal ? { abortSignal } : {}),
-        catalog: catalogFor,
-      });
+      const output = await runTraced(call, preApproved ? 'approved' : 'auto', async () =>
+        tool.execute(parsed.data, ctx, {
+          agentId: owner.id,
+          ...(owner.operatorId ? { operatorId: owner.operatorId } : {}),
+          toolCallId: call.toolCallId,
+          screen,
+          ...(abortSignal ? { abortSignal } : {}),
+          catalog: catalogFor,
+        }),
+      );
       if (isDirective(output)) {
         const outcome = yield* applyDirective(call, owner, output[DIRECTIVE]);
         await audit(call, tool, { decision: preApproved ? 'approved' : 'auto', status: 'success', input: parsed.data, ...(decision.rule ? { rule: decision.rule } : {}), ...decider });
         return outcome;
       }
-      yield* settle(call, 'success', output);
+      if (isWithArtifact(output)) yield* settle(call, 'success', output.output, output[ARTIFACT]);
+      else yield* settle(call, 'success', output);
       await audit(call, tool, { decision: preApproved ? 'approved' : 'auto', status: 'success', input: parsed.data, ...(decision.rule ? { rule: decision.rule } : {}), ...decider });
     } catch (error) {
       yield* settle(call, 'error', { error: errorMessage(error) });
@@ -651,12 +721,13 @@ export async function* runPod<TCtx extends object = ServerContext>(
           usage.outputTokens += output;
           usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + cached;
           usage.totalTokens = usage.inputTokens + usage.outputTokens;
-          const entry = byModel.get(modelId) ?? { model: modelId, calls: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+          const key = `${modelId}\u0000${current.operatorId ?? ''}`;
+          const entry = byModel.get(key) ?? { model: modelId, calls: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, ...(current.operatorId ? { operatorId: current.operatorId } : {}) };
           entry.calls += 1;
           entry.inputTokens += input;
           entry.cachedInputTokens += cached;
           entry.outputTokens += output;
-          byModel.set(modelId, entry);
+          byModel.set(key, entry);
           break;
         }
         case 'error':

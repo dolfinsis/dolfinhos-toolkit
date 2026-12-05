@@ -7,5 +7,5 @@ export type { ApiCaller, CapabilityOverride, DiscoveredCapability, NestDolfinhos
 export { discoverRoutes, joinPath } from './discovery.js';
 export type { HttpMethod, RouteInfo } from './discovery.js';
 export { describeCapabilities } from './describe.js';
-export { loadCapabilitiesFile } from './module.js';
+export { catalogSummary, loadCapabilitiesFile } from './module.js';
 export { pathParams, safeName } from './capabilities.js';

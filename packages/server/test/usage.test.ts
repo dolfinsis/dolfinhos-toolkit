@@ -13,7 +13,7 @@ const month = () => {
 function setup(steps: Parameters<typeof scriptedModel>[0]) {
   const ver = defineTool({ name: 'ver', kind: 'read', description: 'v', parameters: z.object({}), execute: () => ({ ok: true }) });
   const model = scriptedModel(steps, 'barato');
-  const pod = createPod({ name: 'p', entryAgentId: 'a', agents: [{ id: 'a', name: 'A', model, systemPrompt: 's', tools: [ver] }] });
+  const pod = createPod({ name: 'p', entryAgentId: 'a', agents: [{ id: 'a', name: 'A', operatorId: 'chefe', model, systemPrompt: 's', tools: [ver] }] });
   const usage = createInMemoryUsageStore();
   const settings = createInMemorySettingsStore();
   const dolfinhos = createDolfinhos({
@@ -38,6 +38,9 @@ describe('uso e custos', () => {
     expect(summary.byChannel[0]).toMatchObject({ channel: 'app', calls: 2 });
     expect(summary.currency).toBe('USD');
     expect((await dolfinhos.usage.summary({ tenantId: 't2', ...month() })).total.calls).toBe(0);
+    // O uso fica com o operador que fez as chamadas (limites por operador).
+    expect((await dolfinhos.usage.summary({ tenantId: 't1', operatorId: 'chefe', ...month() })).total.calls).toBe(2);
+    expect((await dolfinhos.usage.summary({ tenantId: 't1', operatorId: 'outro', ...month() })).total.calls).toBe(0);
   });
 
   it('com o limite do mês atingido, a execução para antes de chamar o modelo', async () => {

@@ -10,10 +10,13 @@ A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a
 | `@dolfinhos/server` | `createDolfinhos()` e `createMcpServer()`: cliente do painel (SSE), bots, automações e servidor MCP (Streamable HTTP) |
 | `@dolfinhos/nestjs` | Descobre as rotas da aplicação NestJS e as transforma em capacidades; `DolfinhosService` e endpoint `/dolfinhos/mcp` |
 | `@dolfinhos/react` | `DolfinhosProvider` e `useDolfinhos()`, sem componentes visuais |
-| `@dolfinhos/studio` | Telas de administração prontas: aprovações, regras, automações, conhecimento, memória, custos, auditoria |
+| `@dolfinhos/studio` | Telas de administração prontas: aprovações, operadores, regras, automações, conhecimento, memória, custos, auditoria |
+| `@dolfinhos/connectors` | Conectores: internet com proteção SSRF, APIs com OpenAPI, descoberta de rotas de Express, Fastify e Next.js, servidores MCP externos, WhatsApp (API oficial e Evolution API) e e-mail (SMTP e IMAP) e OAuth2 por empresa |
+| `@dolfinhos/avatar` | Rosto dos operadores em SVG: forma arredondada em contorno, só com olhos, com expressões que seguem o que o agente está fazendo |
 | `@dolfinhos/providers` | DeepSeek, Claude e ChatGPT prontos: modelo com a chave da empresa, teste de chave e lista de modelos |
-| `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento e memória em Postgres |
-| `@dolfinhos/cli` | `dolfinhos init` e `dolfinhos generate` |
+| `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento, memória, memória de processos (`pgvector` opcional) e fila de trabalhos em Postgres |
+| `@dolfinhos/cli` | `dolfinhos init`, `dolfinhos generate` e `dolfinhos eval` |
+| `@dolfinhos/standalone` | O Dolfinhos como servidor separado (imagem Docker), para Java, .NET, Go ou Python: as ações vêm do OpenAPI da aplicação |
 
 Publicado no npm em `@dolfinhos/*`.
 
@@ -40,6 +43,39 @@ npx dolfinhos generate --url http://localhost:3000/dolfinhos --token <token de u
 
 O resultado vai para `dolfinhos.capabilities.json`, para o time revisar e versionar. Rodar de novo só descreve o que é novo; o que foi ajustado à mão fica.
 
+## Começo rápido (Java, .NET, Go, Python)
+
+Para backends que não são Node, o Dolfinhos roda como servidor separado (`@dolfinhos/standalone`, imagem Docker), ao lado da aplicação e de um Postgres. As ações vêm do OpenAPI da aplicação (no Spring, o springdoc publica em `/v3/api-docs`) e cada uma chama a API com o token da própria pessoa, então as permissões continuam na aplicação. Quem está pedindo é lido do JWT (segredo ou JWKS do Keycloak, Auth0, Cognito) ou de um endpoint `/me` da aplicação.
+
+```bash
+cp packages/standalone/docker-compose.example.yml packages/standalone/docker-compose.yml
+cp packages/standalone/.env.example packages/standalone/.env   # APP_OPENAPI_URL, AUTH_*, modelo
+cd packages/standalone && docker compose up -d
+```
+
+A administração da IA vem pronta em `/studio`: basta um link no menu da aplicação. Variáveis, Spring Security e front-end em [packages/standalone/README.md](packages/standalone/README.md).
+
+## Começo rápido (Express, Fastify, Next.js)
+
+Sem NestJS, a aplicação descreve as próprias rotas em OpenAPI e o servidor separado faz o resto (o mesmo da seção acima, com `APP_OPENAPI_URL` apontando para a rota abaixo). Cada ação chama a aplicação com o login da própria pessoa. Login, cadastro, webhooks, health e o próprio Dolfinhos ficam de fora (`DEFAULT_EXCLUDE`); caminhos com curinga também, com aviso.
+
+```ts
+import { expressRoutes, fastifyRoutes, isServiceRequest, openApiFromRoutes } from '@dolfinhos/connectors';
+
+const ajustes = { 'POST /api/cards/:id/move': { summary: 'Mover negócio', risk: 'high' }, 'DELETE /api/contas/:id': { ignore: true } };
+
+// Express (4 ou 5), depois de registrar as rotas:
+app.get('/dolfinhos/openapi.json', (req, res) => {
+  if (!isServiceRequest(req.headers.authorization, process.env.APP_SERVICE_TOKEN)) return res.sendStatus(401);
+  res.json(openApiFromRoutes(expressRoutes(app), { title: 'CRM', serverUrl: 'https://crm.suaempresa.com.br', routes: ajustes }));
+});
+
+// Fastify, antes de registrar as rotas (aproveita schema.body, schema.querystring e schema.params):
+const rotas = fastifyRoutes(fastify);
+```
+
+No Next.js (App Router), a descoberta lê os arquivos na hora do build: `npx dolfinhos openapi --next app --name CRM --server https://crm.suaempresa.com.br` escreve `dolfinhos-openapi.json` (ajustes por rota em `dolfinhos.routes.json`), que uma rota protegida por `isServiceRequest` entrega. O tipo de cada ação vem do verbo; `x-dolfinhos` na especificação (`kind`, `risk`, `ignore`) ajusta, e vale também para OpenAPI escrito à mão.
+
 ## Os conceitos
 
 ### Capacidades
@@ -58,6 +94,8 @@ Na descoberta automática, a capacidade chama a própria API da aplicação com 
 - **Arquivo de capacidades:** se estiver inválido, ou se o caminho indicado não existir, a aplicação não sobe. Perder os `ignore` exporia ações que o time escondeu.
 - **Exposição:** por padrão, toda rota autenticada vira capacidade. Use `include` para trabalhar com uma lista permitida e `uriVersioning` se a API for versionada por URI.
 - **`dolfinhos generate`:** só funciona fora de produção, por padrão (`canDescribe`).
+- **Mudanças entre subidas:** com `catalog: createPostgresCatalogStore({ client: pool })`, cada subida compara as capacidades com a anterior. O que entrou, saiu ou mudou de tipo, risco ou parâmetros vai para o log e para um aviso na aba Operadores do Studio (`GET /dolfinhos/capabilities/changes`), e os operadores que ficaram sem ações, ou cujas ações citadas pelo nome sumiram, aparecem marcados.
+- **No CI:** `dolfinhos generate --check` sai com código 1 se o arquivo de capacidades ficou desatualizado (ação sem descrição ou entrada de ação que não existe mais), sem chamar a IA.
 
 Para ajustar uma rota, use o decorador ou o arquivo gerado:
 
@@ -174,6 +212,31 @@ Regras do plano aprovado:
 - **Sessão:** os especialistas criados ficam gravados nela. Uma aprovação no meio do trabalho de um especialista retoma com ele; uma mensagem nova volta para o orquestrador.
 - **Limites:** um especialista por vez, e no máximo `maxWorkers` (padrão 5) por pedido.
 
+### Operadores: a equipe de IA de cada empresa
+
+Um especialista do orquestrador existe só durante um pedido. Um **operador** fica cadastrado: tem nome, rosto, função, jeito de trabalhar e o que nunca fazer. Cada empresa começa com um, o **operador-chefe** (o próprio orquestrador). Depois:
+
+- **O chefe aciona** os operadores da equipe com `acionar_operador`, e só cria especialista temporário quando ninguém cobre o trabalho.
+- **O chefe propõe** um operador novo com `propor_operador` quando um tipo de trabalho se repete. A proposta fica inativa até alguém que administra revisar e ativar no Studio.
+- **Quem administra cria, edita, pausa e arquiva** na aba Operadores do Studio.
+
+```ts
+const operators = createPostgresOperatorStore({ client: pool }); // ou createInMemoryOperatorStore()
+
+DolfinhosModule.forRoot({
+  // ...
+  operators,
+  pod: ({ capabilities }) => createOrchestrator({ name: 'Assistente', capabilities, model, operators: { store: operators } }),
+});
+```
+
+- **As ações do operador vêm por área.** Etiquetas e entidades das capacidades (`{ tags: ['chamados'], kinds: ['read', 'update'] }`), não nomes: uma rota nova com a mesma etiqueta entra sozinha.
+- **Nunca mais do que quem pediu.** Ao ser acionado, o operador recebe só as ações da área dele que a política deixa aquele contexto usar, e cada ação ainda passa pela política e pelas aprovações. Um operador nunca cria outro ativo.
+- **O chefe não sai de cena:** fica sempre ativo, e o id `chefe` é reservado.
+- **Limites por operador** (Studio, no cadastro): ações por vez (alterações, não consultas, cada vez que é acionado), chamadas à IA por minuto e custo nas últimas 24 horas. Os dois últimos são conferidos ao acionar e precisam do uso: `operators: { store: operators, usage }`, o mesmo `usage` do módulo. O uso entra no registro ao fim de cada execução, então é um freio, não um teto exato. O limite mensal da empresa continua valendo por cima.
+- **Rotas:** `GET /dolfinhos/operators` (quem administra vê todos; os outros, só os ativos, para mostrar nome e rosto) e `POST /dolfinhos/operators` (cria sem `version`, edita com a `version` lida; `409` se outra pessoa gravou antes).
+- **No painel:** o evento `agent.active` traz `operatorId`. Use `<OperatorHead>` de `@dolfinhos/avatar/react` com `expressionFor(evento.type)` para o rosto reagir: pensando, falando, usando ferramenta, esperando aprovação, feliz ao terminar, erro.
+
 ### Agentes fixos
 
 Se preferir um time fixo, os agentes são montados a partir do catálogo por seletor, sem listar tools uma a uma:
@@ -269,6 +332,114 @@ No painel, peça aprovação para gravar (o padrão: `lembrar` é `create`); o p
 
 Num bot, só lembre do cliente quando o canal prova quem ele é (WhatsApp, e-mail): no chat de um site qualquer um digita o e-mail de outra pessoa. Cada pessoa vê e apaga os próprios fatos (`GET/DELETE /dolfinhos/facts`); quem administra vê todos. São guardados os 50 mais recentes por pessoa.
 
+### Memória de processos
+
+O que a equipe quer que os operadores sigam, além dos fatos sobre pessoas. São quatro tipos, cada um valendo para a empresa toda, um operador, uma pessoa ou um cliente:
+
+| Tipo | Exemplo | Quem grava | Como vira comportamento |
+|---|---|---|---|
+| Procedimento | "Reembolso: conferir NF → abrir chamado → avisar o financeiro" | O operador propõe depois de uma tarefa de vários passos; uma pessoa aprova | `consultar_memoria` antes de planejar; vira plano sugerido |
+| Restrição | "Nunca enviar boleto por WhatsApp" | Uma pessoa, ou o operador propõe depois de uma recusa | Instruções de todos os operadores e, com bloqueio, regra `deny` garantida |
+| Preferência | "Bia quer resumo em tópicos" | Uma pessoa, ou ela mesma pelo assistente (vale na hora) | Instruções |
+| Episódio | "Pedido: marque o 9 como entregue. Feito: Atualizar pedido" | Sozinho, ao fim de cada execução que alterou algo | `consultar_memoria` quando o assunto volta |
+
+```ts
+const memoryItems = createPostgresMemoryItemStore({ client: pool });
+const scopes: MemoryScopes<Ctx> = ({ ctx }) => ({ voce: { type: 'user', id: ctx.userId } });
+
+createOrchestrator({
+  capabilities: [...capabilities, ...processMemoryTools({ store: memoryItems, scopes })],
+  // Nas instruções comuns, chega também a cada operador acionado.
+  instructions: async ({ ctx, screen }) => 'Você ajuda...' + (await processMemoryPrompt({ store: memoryItems, ctx, screen, scopes })),
+  operators: { store: operators, memory: memoryItems }, // a memória de cada operador vai só para ele
+});
+
+DolfinhosModule.forRoot({ memoryItems, episodes: true /* ou ({ meta }) => ({ scope: { type: 'contact', id: ... } }) */ });
+```
+
+O que um operador propõe fica esperando revisão na aba Memória do Studio (até 30 por empresa), onde quem administra aprova, edita, recusa, define validade e escolhe a ação que uma restrição bloqueia. Uma memória quase igual a outra do mesmo tipo e escopo atualiza a existente em vez de duplicar, e uma proposta nunca rebaixa algo já aprovado. Episódios são resumos montados do pedido, das ações feitas e da resposta, sem chamar o modelo de novo; ficam os 100 mais recentes por escopo. O bot de cliente só vê o que estiver marcado para ele (`audience: 'all'`).
+
+A busca no Postgres usa o full-text em português. Para buscar também por significado, passe `embeddings: { dimensions, embed }`: a tabela ganha a coluna do `pgvector` e a busca soma as duas notas. Sem isso, nenhuma extensão é necessária.
+
+### Agenda e fila
+
+Com uma fila, o trabalho pesado sai do pedido HTTP. `emit` e `enqueueChat` só enfileiram; um worker roda os trabalhos com repetição (30 s, 1 min, 2 min... até 1 h) e uma chave de idempotência descarta o mesmo webhook entregue duas vezes. A entrega é pelo menos uma vez. A fila do Postgres usa `for update skip locked`, então várias instâncias dividem o trabalho sem Redis.
+
+```ts
+DolfinhosModule.forRoot({
+  queue: createPostgresJobQueue({ client: pool }),
+  // worker: false nas instâncias que só atendem HTTP, se houver um processo só para a fila.
+});
+
+// No webhook do WhatsApp: responde 200 na hora; a resposta ao cliente sai no onRunFinished.
+for (const m of adapter.parse(JSON.parse(rawBody))) {
+  await dolfinhos.enqueueChat({ tenantId, actor: botActor, channel: 'bot', pod: 'bot', message: m.text, sessionKey: `whatsapp:${m.from}`, meta: { telefone: m.from }, key: `whatsapp:${m.id}` });
+}
+```
+
+Cada empresa monta a própria agenda no Studio (aba Automações): "dias úteis às 8h, liste os chamados parados há 48h", com o operador que faz o trabalho. É um cron de 5 campos no fuso da empresa (padrão `America/Sao_Paulo`, com horário de verão onde houver), no máximo a cada 5 minutos. A tarefa roda como ator de serviço `schedule:<id>`, com as regras de sempre; o que pede aprovação vai para a caixa. O próximo horário entra na fila antes de rodar, horários perdidos com o sistema parado são pulados e uma tarefa agendada que falhou não é repetida, para não fazer duas vezes. Fora do Nest, rode `dolfinhos.startWorker()` ou chame `dolfinhos.runJobs()` de um cron.
+
+Marque uma tarefa da agenda como relatório (“Guardar o resultado como relatório”, ou `report: true`) e cada rodada fica guardada: o texto final e as tabelas e gráficos das consultas de análise. A aba Relatórios do Studio mostra os 30 últimos de cada tarefa (`GET /dolfinhos/reports`, quem administra). Para mandar por e-mail ou WhatsApp, use o gancho:
+
+```ts
+DolfinhosModule.forRoot({
+  reports: createPostgresReportStore({ client: pool }),
+  onReport: async (report, { moduleRef }) => moduleRef.get(MailService, { strict: false }).enviarRelatorio(report),
+});
+```
+
+Trabalhos da própria aplicação usam a mesma fila: `jobs: { sincronizar_erp: async (job) => ... }` e `queue.enqueue({ type: 'sincronizar_erp', ... })`.
+
+### Avaliações (`dolfinhos eval`)
+
+Uma conversa real vira teste de regressão. `eval record` grava o que a IA respondeu, o resultado de cada ação e o que aconteceu com cada uma (rodou, pediu aprovação, foi barrada). `eval run` repete os casos na aplicação de agora com as respostas gravadas: a IA não é chamada e nenhuma ação roda de verdade (só as da orquestração, como acionar um operador). O que muda é a aplicação: uma regra que passou a barrar, um parâmetro renomeado, uma ação que sumiu ou um operador sem permissão aparecem como diferença.
+
+```bash
+npx dolfinhos eval record --url http://localhost:3000/dolfinhos --token <admin> --session <id> --name "cancelar pedido pago"
+npx dolfinhos eval run --url http://localhost:3000/dolfinhos --token <admin>   # lê evals/*.json; sai com 1 se algo mudou
+```
+
+As rotas são `POST /dolfinhos/evals/record` e `POST /dolfinhos/evals/run` (quem administra; a repetição usa as regras da empresa de quem chama). No servidor: `dolfinhos.evals.record({ sessionId, name, ctx })` e `dolfinhos.evals.run({ evalCase, ctx })`; no core, `recordEval` e `runEval` funcionam sem servidor, direto num teste. As saídas das ações ficam no arquivo (chaves são tiradas e textos longos cortados): revise antes de versionar, pode haver dados de clientes. Casos grandes podem passar do limite de corpo do Nest (100 KB por padrão); aumente com `app.useBodyParser('json', { limit: '2mb' })`.
+
+### Quadro de tarefas e missões
+
+Um quadro compartilhado entre operadores e pessoas. Uma missão é uma tarefa com prazo e subtarefas. Tarefa aberta com um operador como responsável é trabalho pendente: o worker a pega e roda como ator de serviço `board:<id>`, sempre na mesma conversa, com o ponto de retomada e os últimos relatos. O operador conclui, devolve para uma pessoa (`esperando_pessoa`) ou marca para olhar de novo em algumas horas. Se a rodada terminar sem atualizar a tarefa, parar numa aprovação ou falhar, ela volta para uma pessoa com o motivo; depois de 20 rodadas sem fechar, também.
+
+```ts
+const board = createPostgresTaskStore({ client: pool });
+DolfinhosModule.forRoot({
+  board,
+  pod: ({ capabilities }) => createOrchestrator({ capabilities: [...capabilities, ...boardTools({ store: board })], ... }),
+});
+```
+
+As ferramentas são `quadro_ver`, `quadro_criar` e `quadro_atualizar` (só organizam o trabalho; cada ação feita depois passa pela política uma a uma). Passar uma tarefa para um operador faz ele trabalhar sozinho, então pela conversa só atores de serviço podem (`canAssignOperators` muda isso); pessoas passam no Studio. Não dê estas ferramentas a um bot de cliente.
+
+No Studio (aba Tarefas), o que espera uma pessoa aparece primeiro. Quem administra faz tudo; os outros criam tarefas para pessoas e mexem nas que são deles. Mudar responsável ou situação usa a versão lida, para não sobrescrever o que o operador acabou de fazer. Rotas: `GET /dolfinhos/board` (`status=all`, `mine=1`, `parent=<id>`) e `POST /dolfinhos/board`.
+
+### Consultas de análise
+
+O operador responde "quanto vendemos por mês?" usando consultas que a aplicação declara, nunca SQL livre. A empresa vem do contexto do servidor, não do modelo: filtre sempre por `tenantId`.
+
+```ts
+const vendasPorMes = defineQuery({
+  name: 'vendas_por_mes',
+  title: 'Vendas por mês',
+  description: 'Total vendido e meta de cada mês.',
+  parameters: z.object({ meses: z.number().int().min(1).max(24).default(6) }),
+  columns: [
+    { key: 'mes', label: 'Mês' },
+    { key: 'vendido', label: 'Vendido', type: 'money' },
+    { key: 'meta', label: 'Meta', type: 'money' },
+  ],
+  run: ({ meses }, { tenantId, limit }) => repo.vendasPorMes(tenantId, meses, limit),
+});
+
+createOrchestrator({ capabilities: [...capabilities, ...analysisTools([vendasPorMes])], ... });
+```
+
+Cada consulta vira uma ferramenta de leitura (etiqueta `analise`, para dar só a operadores dessa área). O modelo pode pedir `mostrar: { como: 'barras', titulo: '...' }` (ou `tabela`, `linhas`, `pizza`): ele vê no máximo 50 linhas, e a tela recebe um artefato com até 500 linhas no `tool.result`. As linhas passam só com as colunas declaradas. Uma ferramenta própria também pode mostrar algo devolvendo `withArtifact(saida, artefato)`.
+
 ### Uso e custos
 
 Cada execução registra tokens por modelo (inclusive os lidos do cache). Com uma tabela de preços, vira custo, e cada empresa pode ter um limite mensal: ao chegar nele, as execuções param antes de chamar o modelo, sem consumir aprovações pendentes.
@@ -281,6 +452,21 @@ pricing: { currency: 'USD', models: { 'deepseek-flash': { input: 0.14, cachedInp
 `GET /dolfinhos/usage?from&to` devolve o total, por dia, por canal e por modelo; o limite fica nas configurações da empresa (`budget: { monthly }`).
 
 Dê um `fallback` na tabela (o preço do modelo mais caro que você usa): um modelo fora dela passa a contar no custo e no limite, e o primeiro uso de um modelo sem preço nenhum vai para `onError`. O limite é conferido antes de cada execução, então execuções que começam juntas passam todas: é um teto aproximado.
+
+### Desempenho de cada operador
+
+Na aba Operadores do Studio, o quadro Desempenho mostra, para os últimos 7 ou 30 dias, o que cada operador fez: ações, aprovação (aprovadas sobre as que pediram alguém), barradas por regra ou limite, erros, tarefas concluídas no quadro, tempo médio para concluir e custo. Os números vêm da auditoria (que agora grava o operador de cada ação), do uso por operador e do quadro. Rota: `GET /dolfinhos/operators/stats?from&to` (quem administra); no servidor, `dolfinhos.operators.stats({ tenantId, from, to })`. Consultas só contam com `auditReads`.
+
+### OpenTelemetry
+
+Passe o tracer da aplicação e cada execução vira um span `invoke_agent <pod>` (empresa, sessão, origem, canal, situação e tokens), com um span `execute_tool <ferramenta>` por chamada (operador, decisão da política e situação). O span da ferramenta fica ativo enquanto ela roda: o que a aplicação já mede (banco, HTTP) aparece dentro dele. Entradas e saídas não vão para o trace.
+
+```ts
+import { trace } from '@opentelemetry/api';
+DolfinhosModule.forRoot({ tracer: trace.getTracer('dolfinhos'), ... });
+```
+
+O toolkit não depende do `@opentelemetry/api`: sem tracer, nada é medido.
 
 ### Chave de API por empresa
 
@@ -315,6 +501,37 @@ createDolfinhos({ ..., models, credentials: { store: credentials } });
 ```
 
 As rotas são `GET /dolfinhos/models`, `GET /dolfinhos/models/:provedor/available`, `PUT /dolfinhos/models` e `DELETE /dolfinhos/models` (volta ao automático), só para quem administra. Os provedores das chaves passam a vir do roteador, com o teste de chave de cada um. Empresa sem chave e sem plataforma recebe `MissingModelError`, com a mensagem do que fazer.
+
+### Conectores que cada empresa liga
+
+Na aba Conectores do Studio, quem administra escolhe um conector, cola a credencial, testa e liga, sem mexer no código. Os dados vão para o mesmo cofre das chaves (criptografados), segredos nunca voltam para a tela (só o final) e as ações do conector só aparecem para os operadores da empresa enquanto ele estiver ligado.
+
+```ts
+import { builtinConnectors } from '@dolfinhos/connectors';
+import { connectorTools } from '@dolfinhos/core';
+
+const connectors = builtinConnectors(); // WhatsApp (Meta e Evolution), e-mail SMTP e busca na internet
+createOrchestrator({ ..., capabilities: [...minhasAcoes, ...connectorTools(connectors, credentials)] });
+createDolfinhos({ ..., credentials: { store: credentials }, connectors });
+```
+
+Para um conector próprio, use `defineConnector({ id, label, fields, test, tools })`: `test` recebe os dados e devolve `true` ou a mensagem para a pessoa; `tools` recebe `values(ctx)`, que lê os dados da empresa de quem pede. Endereços que a empresa digita (servidor SMTP, Evolution API) são recusados se apontam para a rede interna, e a Evolution só aceita https, sem seguir redirecionamento. As rotas são `GET /dolfinhos/connectors`, `POST /dolfinhos/connectors/:id/test`, `PUT /dolfinhos/connectors/:id` (testa e liga), `POST /dolfinhos/connectors/:id/enabled` e `DELETE /dolfinhos/connectors/:id`, só para quem administra; cada mudança vai para a auditoria, sem os segredos.
+
+#### Receber mensagens pelo conector
+
+Os conectores de WhatsApp e e-mail também respondem às mensagens que chegam. Cada mensagem vira uma conversa com o pod que a aplicação indica em `inboundPod`, e a resposta volta pelo mesmo canal, inclusive depois de uma aprovação na caixa. Sem `inboundPod` nada é recebido: as leituras rodam sozinhas, então quem escreve de fora nunca deve cair no assistente interno. Indique um pod de atendimento com poucas ações (o servidor separado já traz um que só consulta a base de conhecimento).
+
+```ts
+DolfinhosModule.forRoot({ ..., connectors, pods: () => ({ atendimento: podDeAtendimento }), inboundPod: 'atendimento', queue });
+// main.ts: o WhatsApp da Meta assina o corpo cru
+const app = await NestFactory.create(AppModule, { rawBody: true });
+```
+
+- **WhatsApp (Meta):** com a chave secreta do app preenchida, a aba Conectores mostra a URL de retorno (`/dolfinhos/inbound/whatsapp-cloud/<empresa>`), o token de verificação gerado pelo servidor e o campo `messages`, cada um com botão de copiar. A assinatura `X-Hub-Signature-256` é conferida no corpo cru.
+- **Evolution API:** a URL já leva um token gerado (`?token=…`) e o evento é `MESSAGES_UPSERT`. Mensagens de grupo ficam de fora.
+- **E-mail:** com o servidor IMAP preenchido, a caixa é lida a cada minuto pela fila (`queue` obrigatória), cada e-mail vira uma conversa própria e a resposta sai com `Re:` no mesmo fio. Remetentes automáticos (`no-reply`, `mailer-daemon`, avisos de devolução) são ignorados.
+
+A rota `ALL /dolfinhos/inbound/:conector/:empresa` não usa login: quem confere a origem é o conector. Se a aplicação tem um guard global, libere `/dolfinhos/inbound/*`. Mensagens repetidas pelo provedor são respondidas uma vez só, a mesma pessoa continua a conversa (fora quando há um pedido esperando aprovação) e desligar o conector faz o webhook responder 404 e para a leitura da caixa.
 
 ### Servidor MCP (Claude, Gemini, Cursor…)
 
@@ -392,6 +609,8 @@ O visual vem de variáveis CSS (`--dlf-font`, `--dlf-primary`, `--dlf-radius`…
 
 `useDolfinhos()` devolve as mensagens, o agente ativo e a aprovação pendente (com a frase legível de cada ação), e as funções `sendMessage`, `approveAction`, `rejectAction`, `stop` e `reset`.
 
+Tabelas e gráficos que um operador mostrou chegam em `message.tools[i].artifact`. `<ArtifactView artifact={tool.artifact} />` desenha em SVG, sem dependências, com os dados numa tabela abaixo; as cores das séries vêm de `--dlf-series-1` a `--dlf-series-4`.
+
 ## Eventos SSE
 
 | Evento | Payload |
@@ -401,9 +620,19 @@ O visual vem de variáveis CSS (`--dlf-font`, `--dlf-primary`, `--dlf-radius`…
 | `text.delta` | `{ agentId, chunk }` |
 | `tool.calling` | `{ agentId, toolCallId, toolName, title?, args }` |
 | `tool.approval_required` | `{ agentId, executionId, toolCallId, toolName, title?, args, description, summary? }` |
-| `tool.result` | `{ agentId, toolCallId, toolName, title?, status: success \| error \| rejected, output }` |
+| `tool.result` | `{ agentId, toolCallId, toolName, title?, status: success \| error \| rejected, output, artifact? }` |
 | `run.completed` | `{ status: completed \| awaiting_approval, usage, durationMs }` |
 | `run.error` | `{ code, message }` |
+
+### Avisos ao vivo entre instâncias
+
+`GET /dolfinhos/stream` é um SSE com avisos curtos da empresa, de qualquer instância: `approvals.changed` e `board.changed` (com o id da tarefa). Os avisos não trazem conteúdo; a tela busca o resto pelas rotas de sempre, com as permissões de sempre. O Studio usa isso para atualizar a caixa de aprovações e o quadro sozinho, e recarrega tudo ao reconectar. Com uma instância só, o padrão em memória basta. Com várias, use o `LISTEN/NOTIFY` do Postgres, sem Redis:
+
+```ts
+DolfinhosModule.forRoot({ bus: createPostgresEventBus({ client: pool }) });
+```
+
+Cada processo com alguém ouvindo segura uma conexão do pool e reconecta sozinho se ela cair. Fora do Nest: `dolfinhos.watch(tenantId)` devolve o fluxo para `sendNodeResponse` ou `toResponse`.
 
 ## Segurança
 
@@ -468,6 +697,12 @@ O primeiro compila, testa e simula a publicação; o segundo publica de verdade.
 - **Fase B (feita):** orquestrador que monta agentes sob demanda, busca de capacidades e aprovação de plano inteiro.
 - **Fase C (feita):** bots de cliente com ator de serviço, caixa de aprovações, eventos com gatilhos da aplicação e automações escritas pela empresa.
 - **Fase D (feita):** base de conhecimento, memória de longo prazo, uso e custos com limite mensal, Studio de administração e pacotes prontos para o npm.
+- **Fase E (feita):** operadores cadastrados por empresa, com rosto, função e restrições; o chefe aciona e propõe operadores; aba Operadores no Studio.
+- **Fase F (feita):** `@dolfinhos/connectors` com internet protegida contra SSRF, importador OpenAPI, cliente MCP, WhatsApp (API oficial e Evolution API), e-mail (envio por SMTP, leitura e resposta por IMAP) e OAuth2 por empresa com renovação automática (Google, Microsoft e outros).
+- **Fase G (feita):** memória de processos: procedimentos, restrições (com bloqueio garantido), preferências e episódios automáticos, por empresa, operador, pessoa ou cliente, com revisão no Studio e `pgvector` opcional.
+- **Fase H (feita):** agenda por empresa e operador, fila durável no Postgres com repetição e idempotência, worker, quadro de tarefas e missões entre operadores e pessoas, avisos ao vivo entre instâncias (`LISTEN/NOTIFY`) e limites por operador.
+- **Fase I (feita):** consultas de análise com tabelas e gráficos na conversa, painel de cada operador, OpenTelemetry, relatórios agendados e avaliações (`dolfinhos eval`).
+- **Fase J (feita):** servidor separado com OpenAPI para Java e outras linguagens (imagem Docker e `docker compose`), Studio em `/studio`, diferença de capacidades entre subidas, assistente de conectores e descoberta para Express, Fastify e Next.js. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
 
 ## Licença
 

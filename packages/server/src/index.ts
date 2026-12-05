@@ -1,8 +1,10 @@
-export { createDolfinhos, CredentialValidationError, NO_TENANT, SettingsValidationError, SSE_HEADERS } from './client.js';
+export { ConnectorValidationError, createDolfinhos, CredentialValidationError, EvalInputError, NO_TENANT, SettingsValidationError, SSE_HEADERS } from './client.js';
+export { OperatorConflictError } from '@dolfinhos/core';
 export type {
   ApprovalItem,
   ChatArgs,
   ChatResult,
+  ConnectorView,
   Dolfinhos,
   DolfinhosConfig,
   DolfinhosMcpOptions,
@@ -10,7 +12,9 @@ export type {
   HandleArgs,
   HandleResult,
   HistoryResult,
+  OperatorStats,
   RunFinishedInfo,
+  EpisodeTarget,
   RunSource,
   TriggerDefinition,
 } from './client.js';

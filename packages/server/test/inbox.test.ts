@@ -1,4 +1,4 @@
-import { createInMemoryAdapter, createInMemoryAuditStore, createInMemorySettingsStore, createPod, defineTool, type Actor } from '@dolfinhos/core';
+import { createInMemoryAdapter, createInMemoryAuditStore, createInMemoryEventBus, type BusMessage, createInMemorySettingsStore, createPod, defineTool, type Actor } from '@dolfinhos/core';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { scriptedModel } from '../../core/test/helpers.js';
@@ -33,7 +33,11 @@ function setup(botSteps: Parameters<typeof scriptedModel>[0], appSteps: Paramete
   }));
   const settings = createInMemorySettingsStore();
   const audit = createInMemoryAuditStore();
+  const bus = createInMemoryEventBus();
+  const notices: BusMessage[] = [];
+  bus.subscribe((m) => notices.push(m));
   const dolfinhos = createDolfinhos<Ctx>({
+    bus,
     pod: app,
     pods: { bot },
     memory: createInMemoryAdapter(),
@@ -53,12 +57,12 @@ function setup(botSteps: Parameters<typeof scriptedModel>[0], appSteps: Paramete
       },
     ],
   });
-  return { dolfinhos, moved, botModel, appModel, finished, serviceContext };
+  return { dolfinhos, moved, botModel, appModel, finished, serviceContext, notices };
 }
 
 describe('bots, caixa de aprovações e eventos', () => {
   it('sessionKey cria a sessão do bot no pod dele; o pedido vai para a caixa e a decisão volta pelo onRunFinished', async () => {
-    const { dolfinhos, moved, botModel, finished } = setup([
+    const { dolfinhos, moved, botModel, finished, notices } = setup([
       { text: 'Já peço para mover.', toolCalls: [{ name: 'mover_card', input: { fase: 'Proposta' } }] },
       { text: 'Pronto, movi seu negócio.' },
     ]);
@@ -71,6 +75,8 @@ describe('bots, caixa de aprovações e eventos', () => {
 
     const inbox = await dolfinhos.approvals.list({ tenantId: 't1' });
     expect(inbox).toHaveLength(1);
+    // As telas abertas da empresa recebem o aviso para recarregar a caixa.
+    expect(notices).toEqual([{ type: 'approvals.changed', tenantId: 't1' }]);
     expect(inbox[0]).toMatchObject({ sessionId: 'bot:conv-1:m1', pod: 'bot', channel: 'bot', meta, pendingApproval: { toolName: 'mover_card', title: 'Mover card' } });
     // De outra empresa, nada.
     expect(await dolfinhos.approvals.list({ tenantId: 't2' })).toEqual([]);

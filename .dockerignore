@@ -1,0 +1,9 @@
+**/node_modules
+**/dist
+**/.turbo
+**/coverage
+.git
+graphify-out
+.env
+.env.*
+!.env.example

@@ -38,6 +38,10 @@ export interface AgentConfig<TCtx extends object = ServerContext> {
   name: string;
   /** Usada para os outros agentes saberem quando transferir para este. */
   description?: string;
+  /** Operador cadastrado que este agente representa (para a interface mostrar o rosto dele). */
+  operatorId?: string;
+  /** Máximo de ações (tudo que não é consulta) por execução. */
+  maxActions?: number;
   /** Modelo fixo, ou escolhido a cada execução (ex.: o modelo configurado no produto). */
   model: Resolvable<LanguageModel, TCtx>;
   systemPrompt: Resolvable<string, TCtx>;
@@ -138,7 +142,10 @@ export function createPod<TCtx extends object = ServerContext>(config: PodConfig
 const byName = (patterns: string[], name: string) => patterns.some((p) => (p.endsWith('*') ? name.startsWith(p.slice(0, -1)) : p === name));
 
 /** Capacidades do catálogo que casam com algum dos seletores. */
-export function selectCapabilities<T extends DolfinhosTool<any>>(catalog: T[], selectors: CapabilitySelector | CapabilitySelector[]): T[] {
+export function selectCapabilities<T extends Pick<DolfinhosTool<any>, 'name' | 'kind' | 'tags' | 'entity'>>(
+  catalog: T[],
+  selectors: CapabilitySelector | CapabilitySelector[],
+): T[] {
   const list = Array.isArray(selectors) ? selectors : [selectors];
   return catalog.filter((tool) =>
     list.some(

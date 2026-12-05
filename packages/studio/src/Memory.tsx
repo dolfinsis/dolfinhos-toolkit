@@ -82,7 +82,7 @@ export function MemoryBrowser() {
   }
 
   return (
-    <Section title="Memória" description="O que o assistente e o bot guardaram sobre clientes e pessoas da equipe, de conversas anteriores.">
+    <Section title="Fatos sobre pessoas" description="O que o assistente e o bot guardaram sobre clientes e pessoas da equipe, de conversas anteriores.">
       {subjects.error && <Notice tone="error">{subjects.error}</Notice>}
       {subjects.loading && !subjects.data && <Loading />}
       {subjects.data && !subjects.data.length && <Empty title="Nada guardado ainda">O bot guarda o que o cliente conta (preferências, contexto) e o assistente guarda como cada pessoa gosta de trabalhar.</Empty>}

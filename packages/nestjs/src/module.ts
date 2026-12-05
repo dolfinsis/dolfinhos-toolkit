@@ -1,12 +1,14 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { ModelConfigError, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
+import { ModelConfigError, OperatorConflictError, TaskConflictError, type TaskStore, type EventBus, type TelemetryTracer, type ReportStore, type CatalogDiff, type CatalogStore, type ScheduledReport, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
 import {
   createDolfinhos,
+  ConnectorValidationError,
   CredentialValidationError,
   sendNodeMcpResponse,
   sendNodeResponse,
   SettingsValidationError,
+  EvalInputError,
   type Dolfinhos,
   type DolfinhosMcpOptions,
   type McpServer,
@@ -14,6 +16,7 @@ import {
   type TriggerDefinition,
 } from '@dolfinhos/server';
 import {
+  All,
   Body,
   type CanActivate,
   Controller,
@@ -25,6 +28,7 @@ import {
   Param,
   type DynamicModule,
   type OnApplicationBootstrap,
+  type OnApplicationShutdown,
   Post,
   Put,
   Query,
@@ -104,10 +108,66 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
   knowledge?: KnowledgeStore;
   /** Memória de fatos (rotas `/dolfinhos/facts`). */
   facts?: FactStore;
+  /**
+   * Memória de processos (rotas `/dolfinhos/memory-items`): quem administra
+   * revisa propostas, cria e apaga; cada pessoa vê e apaga as preferências dela.
+   */
+  memoryItems?: MemoryItemStore;
+  /**
+   * Fila durável (ex.: `createPostgresJobQueue`): bots, automações e agenda
+   * rodam fora do pedido HTTP, com repetição. Necessária para a agenda.
+   */
+  queue?: JobQueue;
+  /** Trabalhos próprios da aplicação na mesma fila, por tipo. */
+  jobs?: Record<string, (job: Job) => Promise<void>>;
+  /**
+   * Quadro de tarefas e missões (rotas `/dolfinhos/board`). Tarefas de
+   * operadores rodam no worker. Quem administra faz tudo; os outros criam
+   * tarefas para pessoas e mexem nas que são deles.
+   */
+  board?: TaskStore;
+  /**
+   * Avisos para as telas abertas (rota `/dolfinhos/stream`). Padrão: só este
+   * processo. Com várias instâncias, `createPostgresEventBus({ client: pool })`.
+   */
+  bus?: EventBus;
+  /**
+   * Foto das capacidades (`createPostgresCatalogStore`): ao subir, o que
+   * entrou, saiu ou mudou de risco vai para o log e para a aba Operadores do
+   * Studio (rota `GET /dolfinhos/capabilities/changes`).
+   */
+  catalog?: CatalogStore;
+  /** Relatórios da agenda (rota `GET /dolfinhos/reports`). */
+  reports?: ReportStore;
+  /** Chamado a cada relatório guardado (ex.: pegar o serviço de e-mail com `moduleRef` e mandar). */
+  onReport?: (report: ScheduledReport, args: { moduleRef: ModuleRef }) => void | Promise<void>;
+  /** Tracer do OpenTelemetry (`trace.getTracer('dolfinhos')`): spans das execuções e das ferramentas. */
+  tracer?: TelemetryTracer;
+  /**
+   * Roda a fila e o quadro neste processo. Padrão: sim, quando há `queue` ou `board`. Desligue nas
+   * instâncias que só atendem HTTP se tiver um processo só para trabalhos.
+   */
+  worker?: boolean | { pollMs?: number; limit?: number };
+  /** Grava episódios ao fim das execuções que alteraram algo (veja `createDolfinhos`). */
+  episodes?: NonNullable<Parameters<typeof createDolfinhos>[0]['episodes']>;
+  /**
+   * Operadores (rotas `/dolfinhos/operators`): quem está no painel vê os
+   * ativos; quem administra cria, edita, pausa e ativa. Passe o mesmo ao
+   * `createOrchestrator({ operators: { store } })`.
+   */
+  operators?: OperatorStore;
   /** Provedores e modelos por empresa (`createModelRouter`): rotas `/dolfinhos/models`, só para quem administra. */
   models?: ModelRouter;
   /** Chaves de API por empresa (rotas `/dolfinhos/credentials`, só para quem administra). */
   credentials?: NonNullable<Parameters<typeof createDolfinhos>[0]['credentials']>;
+  /**
+   * Conectores que a empresa liga no Studio (rotas `/dolfinhos/connectors`, só
+   * para quem administra). Precisa de `credentials`. Passe as ações ao pod com
+   * `connectorTools(connectors, credentials.store)`.
+   */
+  connectors?: NonNullable<Parameters<typeof createDolfinhos>[0]['connectors']>;
+  /** Pod que atende as mensagens que chegam pelos conectores. Padrão: o principal. */
+  inboundPod?: string;
   /**
    * Como a memória chama a própria pessoa que está no painel, para ela ver e
    * apagar as preferências dela. Padrão: `{ type: 'user', id: actor.id }`.
@@ -166,8 +226,9 @@ export interface PodFactoryArgs<TCtx extends NestDolfinhosContext> {
  * `this.ai.client.task({ ctx, instruction })`.
  */
 @Injectable()
-export class DolfinhosService implements OnApplicationBootstrap {
+export class DolfinhosService implements OnApplicationBootstrap, OnApplicationShutdown {
   private dolfinhos?: Dolfinhos<NestDolfinhosContext>;
+  private worker?: { stop(): Promise<void> };
   /** Capacidades descobertas na inicialização. */
   capabilities: DiscoveredCapability[] = [];
   /** Chama a própria API como o ator do contexto (útil para montar contexto de tela, por exemplo). */
@@ -238,7 +299,20 @@ export class DolfinhosService implements OnApplicationBootstrap {
       ...(options.usage ? { usage: options.usage } : {}),
       ...(options.knowledge ? { knowledge: options.knowledge } : {}),
       ...(options.facts ? { facts: options.facts } : {}),
+      ...(options.memoryItems ? { memoryItems: options.memoryItems } : {}),
+      ...(options.queue ? { queue: options.queue } : {}),
+      ...(options.jobs ? { jobs: options.jobs } : {}),
+      ...(options.board ? { board: options.board } : {}),
+      ...(options.bus ? { bus: options.bus } : {}),
+      ...(options.tracer ? { tracer: options.tracer } : {}),
+      ...(options.reports ? { reports: options.reports } : {}),
+      ...(options.catalog ? { catalog: options.catalog } : {}),
+      ...(options.onReport ? { onReport: (report: ScheduledReport) => options.onReport!(report, { moduleRef }) } : {}),
+      ...(options.episodes ? { episodes: options.episodes } : {}),
+      ...(options.operators ? { operators: options.operators } : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
+      ...(options.connectors ? { connectors: options.connectors } : {}),
+      ...(options.inboundPod ? { inboundPod: options.inboundPod } : {}),
       ...(options.models ? { models: options.models } : {}),
       ...(options.pricing ? { pricing: options.pricing } : {}),
       ...(options.policies ? { policies: options.policies } : {}),
@@ -248,11 +322,28 @@ export class DolfinhosService implements OnApplicationBootstrap {
       ...(options.onError ? { onError: options.onError } : {}),
     });
     if (options.migrate !== false) {
-      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.credentials?.store]) {
+      for (const store of [options.memory, options.settings, options.audit, options.usage, options.knowledge, options.facts, options.memoryItems, options.queue, options.board, options.reports, options.catalog, options.operators, options.credentials?.store]) {
         const migrate = (store as { migrate?: () => Promise<void> } | undefined)?.migrate;
         if (migrate) await migrate.call(store).catch((e: unknown) => options.onError?.(e));
       }
     }
+    if (options.catalog) {
+      try {
+        const diff = await this.dolfinhos!.catalog.sync();
+        if (diff) warn(catalogSummary(diff));
+      } catch (error) {
+        options.onError?.(error);
+      }
+    }
+    if ((options.queue || options.board) && options.worker !== false) {
+      const settings = typeof options.worker === 'object' ? options.worker : {};
+      this.worker = this.dolfinhos!.startWorker({ ...(settings.pollMs ? { pollMs: settings.pollMs } : {}), ...(settings.limit ? { limit: settings.limit } : {}) });
+    }
+  }
+
+  /** Espera a leva em andamento da fila terminar (use `app.enableShutdownHooks()`). */
+  async onApplicationShutdown() {
+    await this.worker?.stop();
   }
 
   /** O cliente do Dolfinhos (chat, approve, task, settings, audit, mcp...). */
@@ -372,6 +463,16 @@ const fileSchema = z.record(z.string(), overrideSchema);
  * exporia à IA ações que o time escondeu. Só a ausência do arquivo padrão
  * (antes do primeiro `generate`) é tolerada, com aviso.
  */
+/** Uma linha para o log: o que entrou, saiu e mudou desde a última subida. */
+export function catalogSummary(diff: CatalogDiff) {
+  const parts = [
+    diff.added.length ? `entraram ${diff.added.join(', ')}` : '',
+    diff.removed.length ? `saíram ${diff.removed.join(', ')}` : '',
+    diff.changed.length ? `mudaram ${diff.changed.map((c) => `${c.name} (${c.fields.map((f) => ({ kind: 'tipo', risk: 'risco', parameters: 'parâmetros' })[f]).join(', ')})`).join(', ')}` : '',
+  ].filter(Boolean);
+  return `Capacidades desde a última subida: ${parts.join('; ')}. Revise as regras e os operadores no Studio.`;
+}
+
 export async function loadCapabilitiesFile(file: string | false | undefined, warn: (m: string) => void): Promise<Record<string, CapabilityOverride>> {
   if (file === false) return {};
   const path = resolve(file ?? 'dolfinhos.capabilities.json');
@@ -402,6 +503,34 @@ function json(res: unknown, status: number, body: unknown) {
 const UNAUTHORIZED = { error: { code: 'unauthorized', message: 'Não autenticado.' } };
 const FORBIDDEN = { error: { code: 'forbidden', message: 'Só quem administra a empresa pode fazer isso.' } };
 
+/**
+ * Webhooks dos conectores (WhatsApp…): sem login e sem os guards do módulo,
+ * porque quem chama é o provedor. Quem confere a origem é o conector, com o
+ * segredo da empresa (assinatura da Meta, token da Evolution). Com um guard
+ * global na aplicação, libere `/<caminho>/inbound/*` nele.
+ */
+function createInboundController(path: string) {
+  @AiIgnore()
+  @Controller(`${path}/inbound`)
+  class DolfinhosInboundController {
+    constructor(@Inject(DolfinhosService) private readonly service: DolfinhosService) {}
+
+    @All(':connector/:tenant')
+    async receive(@Req() req: any, @Res() res: unknown, @Param('connector') connector: string, @Param('tenant') tenant: string) {
+      const out = await this.service.client.connectors.receive({
+        connector,
+        tenant,
+        // O corpo cru vem do `rawBody: true` do NestFactory (a Meta assina os bytes exatos).
+        request: { method: req.method, query: req.query ?? {}, headers: req.headers ?? {}, ...(req.rawBody !== undefined ? { rawBody: req.rawBody } : {}), body: req.body },
+      });
+      const r = nodeResponse(res);
+      r.writeHead(out.status, { 'content-type': 'text/plain; charset=utf-8' });
+      r.end(out.body ?? '');
+    }
+  }
+  return DolfinhosInboundController;
+}
+
 function createController(path: string, guards: Array<CanActivate | Function>) {
   @AiIgnore()
   @Controller(path)
@@ -418,6 +547,14 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       await sendNodeResponse(nodeResponse(res), await this.service.client.handle({ body, ctx }));
     }
 
+    /** Avisos da empresa em SSE ("aprovações mudaram", "quadro mudou"), de qualquer instância. */
+    @Get('stream')
+    async stream(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      await sendNodeResponse(nodeResponse(res), this.service.client.watch(this.service.client.tenantOf(ctx)));
+    }
+
     /** Histórico de uma sessão, para restaurar o painel. */
     @Get()
     async history(@Req() req: any, @Res() res: unknown, @Query('sessionId') sessionId: string) {
@@ -429,6 +566,15 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
     }
 
     /** Catálogo descoberto + tools customizadas, com tipo e risco. */
+    /** O que mudou nas capacidades entre as subidas e os operadores da empresa que perderam ações. */
+    @Get('capabilities/changes')
+    async capabilityChanges(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(res, 200, await this.service.client.catalog.changes(this.service.client.tenantOf(ctx)));
+    }
+
     @Get('capabilities')
     async capabilities(@Req() req: any, @Res() res: unknown) {
       const ctx = await this.service.contextFromRequest(req);
@@ -577,6 +723,150 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       json(res, 200, this.service.client.events());
     }
 
+    /** Próximo horário de cada agenda da empresa. */
+    @Get('schedules')
+    async schedules(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(res, 200, await this.service.client.schedules.upcoming(this.service.client.tenantOf(ctx)));
+    }
+
+    /** Quadro de tarefas: em aberto (padrão), `status=all`, ou só as minhas com `mine=1`. */
+    @Get('board')
+    async board(@Req() req: any, @Res() res: unknown, @Query('status') status?: string, @Query('mine') mine?: string, @Query('parent') parent?: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      const self = this.service.selfSubject(ctx);
+      if (mine && !self) return json(res, 200, []);
+      json(
+        res,
+        200,
+        await this.service.client.board.list(this.service.client.tenantOf(ctx), {
+          ...(status === 'all' ? {} : { status: ['open', 'doing', 'waiting'] }),
+          ...(mine && self ? { assignee: self } : {}),
+          ...(parent ? { parentId: parent } : {}),
+        }),
+      );
+    }
+
+    /** Cria (sem `id`) ou muda (com `id` e `version`) uma tarefa. Passar para operador é só para quem administra. */
+    @Post('board')
+    async boardSave(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      const tenantId = this.service.client.tenantOf(ctx);
+      const input = (body ?? {}) as { id?: unknown; assignee?: { type?: unknown } | null };
+      if (!this.service.canManage(ctx)) {
+        if (input.assignee?.type === 'operator') return json(res, 403, FORBIDDEN);
+        if (typeof input.id === 'string') {
+          const task = await this.service.client.board.get(tenantId, input.id);
+          const self = this.service.selfSubject(ctx);
+          const own = !!task && !!self && ((task.assignee?.type === self.type && task.assignee.id === self.id) || (task.createdBy?.type === self.type && task.createdBy.id === self.id));
+          if (task && (!own || task.assignee?.type === 'operator')) return json(res, 403, FORBIDDEN);
+        }
+      }
+      try {
+        json(res, 200, await this.service.client.board.save(tenantId, body, ctx.actor as Actor | undefined));
+      } catch (error) {
+        if (error instanceof SettingsValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        if (error instanceof TaskConflictError) return json(res, 409, { error: { code: 'conflict', message: error.message } });
+        throw error;
+      }
+    }
+
+    /** Operadores da empresa: quem administra vê todos; os outros, só os ativos (para mostrar nome e rosto). */
+    @Get('operators')
+    async operatorsList(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      const all = await this.service.client.operators.list(this.service.client.tenantOf(ctx));
+      json(res, 200, this.service.canManage(ctx) ? all : all.filter((o) => o.status === 'active'));
+    }
+
+    /** Relatórios da agenda, mais recentes primeiro (`schedule` filtra por tarefa). */
+    @Get('reports')
+    async reportsList(@Req() req: any, @Res() res: unknown, @Query('schedule') schedule?: string, @Query('limit') limit?: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(
+        res,
+        200,
+        await this.service.client.reports.list({
+          tenantId: this.service.client.tenantOf(ctx),
+          ...(schedule ? { scheduleId: schedule.slice(0, 60) } : {}),
+          ...(limit ? { limit: Number(limit) } : {}),
+        }),
+      );
+    }
+
+    /** Painel dos operadores no período. Padrão: os últimos 30 dias. */
+    @Get('operators/stats')
+    async operatorsStats(@Req() req: any, @Res() res: unknown, @Query('from') from?: string, @Query('to') to?: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      const query = usageQuerySchema.safeParse({ from, to });
+      if (!query.success) return json(res, 400, { error: { code: 'bad_request', message: 'Use from e to como datas ISO.' } });
+      const now = Date.now();
+      json(
+        res,
+        200,
+        await this.service.client.operators.stats({
+          tenantId: this.service.client.tenantOf(ctx),
+          from: query.data.from ?? new Date(now - 30 * 86_400_000).toISOString(),
+          to: query.data.to ?? new Date(now + 60_000).toISOString(),
+        }),
+      );
+    }
+
+    /**
+     * Grava uma conversa da empresa como caso de avaliação (`dolfinhos eval record`).
+     * As saídas das ferramentas vão no caso: revise antes de versionar.
+     */
+    @Post('evals/record')
+    async evalsRecord(@Req() req: any, @Res() res: unknown, @Body() body: { sessionId?: unknown; name?: unknown } | undefined) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.slice(0, 128) : '';
+      if (!sessionId) return json(res, 400, { error: { code: 'bad_request', message: 'Informe `sessionId`.' } });
+      const name = typeof body?.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 200) : sessionId;
+      const evalCase = await this.service.client.evals.record({ sessionId, name, ctx });
+      if (!evalCase) return json(res, 404, { error: { code: 'session_not_found', message: 'Sessão não encontrada.' } });
+      json(res, 200, evalCase);
+    }
+
+    /** Repete um caso com as regras e ferramentas de agora, sem chamar a IA nem rodar nada da aplicação. */
+    @Post('evals/run')
+    async evalsRun(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.evals.run({ evalCase: body, ctx }));
+      } catch (error) {
+        if (error instanceof EvalInputError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    /** Cria (sem `version`) ou edita (com a `version` lida). Ativar uma proposta é editar o `status`. */
+    @Post('operators')
+    async operatorsSave(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.operators.save(this.service.client.tenantOf(ctx), body, actorId(ctx)));
+      } catch (error) {
+        if (error instanceof SettingsValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        if (error instanceof OperatorConflictError) return json(res, 409, { error: { code: 'conflict', message: error.message } });
+        throw error;
+      }
+    }
+
     /** Documentos da base de conhecimento. */
     @Get('knowledge')
     async knowledgeList(@Req() req: any, @Res() res: unknown) {
@@ -649,6 +939,60 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       const own = !!self && fact.subject.type === self.type && fact.subject.id === self.id;
       if (!own && !this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
       await this.service.client.facts.remove(tenantId, id);
+      json(res, 200, { ok: true });
+    }
+
+    /**
+     * Memória de processos. Quem administra vê tudo (filtros `kind` e `status`);
+     * com `mine=1`, cada pessoa vê só o que vale para ela.
+     */
+    @Get('memory-items')
+    async memoryItems(@Req() req: any, @Res() res: unknown, @Query('kind') kind?: string, @Query('status') status?: string, @Query('mine') mine?: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      const tenantId = this.service.client.tenantOf(ctx);
+      if (mine) {
+        const self = this.service.selfSubject(ctx);
+        return json(res, 200, self ? await this.service.client.memoryItems.list(tenantId, { scope: self }) : []);
+      }
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      const kinds = ['procedure', 'restriction', 'preference', 'episode'] as const;
+      json(
+        res,
+        200,
+        await this.service.client.memoryItems.list(tenantId, {
+          ...(kinds.includes(kind as never) ? { kind: kind as (typeof kinds)[number] } : {}),
+          ...(status === 'proposed' || status === 'active' ? { status } : {}),
+        }),
+      );
+    }
+
+    /** Cria, edita ou aprova (`status: 'active'`). Só quem administra. */
+    @Post('memory-items')
+    async memoryItemSave(@Req() req: any, @Res() res: unknown, @Body() body: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.memoryItems.save(this.service.client.tenantOf(ctx), body, ctx.actor as Actor | undefined));
+      } catch (error) {
+        if (error instanceof SettingsValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    /** Apaga (recusar uma proposta também é apagar). Cada pessoa apaga as próprias preferências. */
+    @Delete('memory-items/:id')
+    async memoryItemRemove(@Req() req: any, @Res() res: unknown, @Param('id') id: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      const tenantId = this.service.client.tenantOf(ctx);
+      const item = await this.service.client.memoryItems.get(tenantId, id);
+      if (!item) return json(res, 404, { error: { code: 'not_found', message: 'Esta memória não existe mais.' } });
+      const self = this.service.selfSubject(ctx);
+      const own = !!self && item.scope.type === self.type && item.scope.id === self.id;
+      if (!own && !this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      await this.service.client.memoryItems.remove(tenantId, id);
       json(res, 200, { ok: true });
     }
 
@@ -730,6 +1074,72 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       json(res, 200, { ok: true });
     }
 
+    /** Conectores disponíveis e a situação de cada um na empresa (segredos só pelo final). */
+    @Get('connectors')
+    async connectors(@Req() req: any, @Res() res: unknown) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      json(res, 200, await this.service.client.connectors.list(this.service.client.tenantOf(ctx)));
+    }
+
+    /** Testa os dados no provedor sem gravar. */
+    @Post('connectors/:id/test')
+    async testConnector(@Req() req: any, @Res() res: unknown, @Param('id') id: string, @Body() body: { values?: unknown } | undefined) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.connectors.test(this.service.client.tenantOf(ctx), id, body?.values));
+      } catch (error) {
+        if (error instanceof ConnectorValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    /** Testa e grava ligado (criptografado). Segredo em branco mantém o salvo. */
+    @Put('connectors/:id')
+    async saveConnector(@Req() req: any, @Res() res: unknown, @Param('id') id: string, @Body() body: { values?: unknown } | undefined) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.connectors.save(this.service.client.tenantOf(ctx), id, body?.values, ctx.actor as Actor | undefined));
+      } catch (error) {
+        if (error instanceof ConnectorValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    /** Liga ou desliga sem apagar os dados. */
+    @Post('connectors/:id/enabled')
+    async enableConnector(@Req() req: any, @Res() res: unknown, @Param('id') id: string, @Body() body: { enabled?: unknown } | undefined) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      if (typeof body?.enabled !== 'boolean') return json(res, 400, { error: { code: 'bad_request', message: 'Envie enabled como true ou false.' } });
+      try {
+        json(res, 200, await this.service.client.connectors.setEnabled(this.service.client.tenantOf(ctx), id, body.enabled, ctx.actor as Actor | undefined));
+      } catch (error) {
+        if (error instanceof ConnectorValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    @Delete('connectors/:id')
+    async removeConnector(@Req() req: any, @Res() res: unknown, @Param('id') id: string) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        await this.service.client.connectors.remove(this.service.client.tenantOf(ctx), id, ctx.actor as Actor | undefined);
+      } catch (error) {
+        if (error instanceof ConnectorValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+      json(res, 200, { ok: true });
+    }
+
     /** Uso e custo de IA da empresa. Padrão: o mês atual. */
     @Get('usage')
     async usage(@Req() req: any, @Res() res: unknown, @Query('from') from?: string, @Query('to') to?: string) {
@@ -799,7 +1209,7 @@ export class DolfinhosModule {
       imports: [DiscoveryModule],
       providers: [{ provide: DOLFINHOS_OPTIONS, useValue: options }, DolfinhosService],
       exports: [DolfinhosService],
-      controllers: options.path === false ? [] : [createController(options.path ?? 'dolfinhos', options.guards ?? [])],
+      controllers: options.path === false ? [] : [createController(options.path ?? 'dolfinhos', options.guards ?? []), createInboundController(options.path ?? 'dolfinhos')],
     };
   }
 }

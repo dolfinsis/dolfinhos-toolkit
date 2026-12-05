@@ -5,6 +5,15 @@ export type { PostgresGovernanceOptions } from './governance.js';
 export { createPostgresUsageStore, createUsageTableSQL } from './usage.js';
 export { createKnowledgeTablesSQL, createPostgresFactStore, createPostgresKnowledgeStore } from './knowledge.js';
 export { createCredentialsTableSQL, createPostgresCredentialStore } from './credentials.js';
+export { createOperatorsTableSQL, createPostgresOperatorStore } from './operators.js';
+export { createMemoryItemsTableSQL, createPostgresMemoryItemStore } from './memory-items.js';
+export type { PostgresMemoryItemOptions } from './memory-items.js';
+export { createJobsTableSQL, createPostgresJobQueue } from './queue.js';
+export { createPostgresTaskStore, createTasksTableSQL } from './board.js';
+export { createPostgresEventBus } from './bus.js';
+export { createPostgresReportStore, createReportsTableSQL } from './reports.js';
+export { createCatalogTableSQL, createPostgresCatalogStore } from './catalog.js';
+export type { PostgresEventBusOptions } from './bus.js';
 export type { PostgresCredentialOptions } from './credentials.js';
 
 /**

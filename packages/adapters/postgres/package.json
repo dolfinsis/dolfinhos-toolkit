@@ -1,6 +1,6 @@
 {
   "name": "@dolfinhos/db-postgres",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "MemoryAdapter do Dolfinhos para Postgres (pg, Supabase, Neon).",
   "license": "MIT",
   "keywords": [
