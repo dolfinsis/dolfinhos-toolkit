@@ -1,7 +1,8 @@
-import { defineConnector, redactSecrets, type ConnectorDefinition, type ServerContext } from '@dolfinhos/core';
-import { emailTools, parseAddress, verifySmtp, type SmtpOptions } from './email.js';
+import { defineConnector, redactSecrets, type ConnectorDefinition, type InboundMessage, type ServerContext } from '@dolfinhos/core';
+import { AUTOMATIC_SENDER, emailTools, parseAddress, sendSmtp, verifySmtp, type SmtpOptions } from './email.js';
+import { fetchUnread, type ImapOptions } from './imap.js';
 import { assertPublicHost, braveSearch, tavilySearch, webTools, type SearchProvider } from './web.js';
-import { evolution, messagingTools, whatsappCloud } from './whatsapp.js';
+import { evolution, messagingTools, whatsappCloud, type ChannelMessage } from './whatsapp.js';
 
 /**
  * Conectores prontos para a empresa ligar no Studio: escolhe, cola a
@@ -12,12 +13,17 @@ export interface ConnectorOptions {
   fetch?: typeof fetch;
 }
 
+/** Conversas individuais com texto (grupos e mensagens sem texto ficam de fora). */
+const toInbound = (messages: ChannelMessage[]): InboundMessage[] =>
+  messages.filter((m) => !m.isGroup && m.text.trim()).map((m) => ({ id: m.id, from: m.from, text: m.text, ...(m.contactName ? { contactName: m.contactName } : {}) }));
+
 const failure = (error: unknown) => redactSecrets(error instanceof Error ? error.message : String(error));
 
 /** WhatsApp pela API oficial da Meta (Cloud API). */
 export function whatsappCloudConnector<TCtx extends object = ServerContext>(options: ConnectorOptions = {}): ConnectorDefinition<TCtx> {
   const f = options.fetch ?? fetch;
-  const adapter = (v: Record<string, string>) => whatsappCloud({ phoneNumberId: v.phoneNumberId!, accessToken: v.accessToken!, fetch: f });
+  const adapter = (v: Record<string, string>) =>
+    whatsappCloud({ phoneNumberId: v.phoneNumberId!, accessToken: v.accessToken!, ...(v.appSecret ? { appSecret: v.appSecret } : {}), ...(v.verifyToken ? { verifyToken: v.verifyToken } : {}), fetch: f });
   return defineConnector<TCtx>({
     id: 'whatsapp-cloud',
     label: 'WhatsApp (API oficial da Meta)',
@@ -26,6 +32,7 @@ export function whatsappCloudConnector<TCtx extends object = ServerContext>(opti
     fields: [
       { name: 'phoneNumberId', label: 'Id do número (Phone Number ID)', placeholder: '123456789012345', help: 'No painel da Meta, em WhatsApp › Configuração da API.' },
       { name: 'accessToken', label: 'Token de acesso', secret: true, help: 'De preferência o token permanente de um usuário de sistema.' },
+      { name: 'appSecret', label: 'Chave secreta do app (para receber)', secret: true, optional: true, help: 'Em Configurações do app › Básico. Sem ela, os operadores só enviam.' },
     ],
     async test(v) {
       if (!/^\d{5,30}$/.test(v.phoneNumberId ?? '')) return 'O id do número tem só dígitos.';
@@ -40,6 +47,26 @@ export function whatsappCloudConnector<TCtx extends object = ServerContext>(opti
       }
     },
     tools: (values) => messagingTools<TCtx>({ adapter: async (ctx) => adapter(await values(ctx)) }),
+    inbound: {
+      channel: 'whatsapp',
+      generated: ['verifyToken'],
+      active: (v) => !!v.appSecret,
+      steps: (v) => [
+        { label: 'URL de retorno (Callback URL)', value: '{url}' },
+        { label: 'Token de verificação (Verify token)', value: v.verifyToken ?? '' },
+        { label: 'Campo do webhook para assinar', value: 'messages' },
+      ],
+      webhook(request, v) {
+        const a = adapter(v);
+        if (request.method === 'GET') {
+          const challenge = a.challenge(request.query);
+          return challenge ? { status: 200, body: challenge, messages: [] } : { status: 403, messages: [] };
+        }
+        if (!a.verify({ ...(request.rawBody !== undefined ? { rawBody: request.rawBody } : {}), headers: request.headers })) return { status: 401, messages: [] };
+        return { status: 200, messages: toInbound(a.parse(request.body)) };
+      },
+      reply: async (v, message, text) => void (await adapter(v).sendText(message.from, text)),
+    },
   });
 }
 
@@ -56,6 +83,7 @@ const publicFetch =
 /** WhatsApp por uma Evolution API (v2) da própria empresa. */
 export function evolutionConnector<TCtx extends object = ServerContext>(options: ConnectorOptions = {}): ConnectorDefinition<TCtx> {
   const f = publicFetch(options.fetch ?? fetch);
+  const adapter = (v: Record<string, string>) => evolution({ baseUrl: v.baseUrl!, instance: v.instance!, apiKey: v.apiKey!, ...(v.webhookToken ? { webhookToken: v.webhookToken } : {}), fetch: f });
   return defineConnector<TCtx>({
     id: 'whatsapp-evolution',
     label: 'WhatsApp (Evolution API)',
@@ -83,11 +111,22 @@ export function evolutionConnector<TCtx extends object = ServerContext>(options:
     tools: (values) =>
       messagingTools<TCtx>({
         name: 'whatsapp_enviar_evolution',
-        adapter: async (ctx) => {
-          const v = await values(ctx);
-          return evolution({ baseUrl: v.baseUrl!, instance: v.instance!, apiKey: v.apiKey!, fetch: f });
-        },
+        adapter: async (ctx) => adapter(await values(ctx)),
       }),
+    inbound: {
+      channel: 'whatsapp',
+      generated: ['webhookToken'],
+      steps: (v) => [
+        { label: 'URL do webhook', value: `{url}?token=${v.webhookToken ?? ''}` },
+        { label: 'Evento', value: 'MESSAGES_UPSERT' },
+      ],
+      webhook(request, v) {
+        const a = adapter(v);
+        if (request.method !== 'POST' || !a.verify(request)) return { status: 401, messages: [] };
+        return { status: 200, messages: toInbound(a.parse(request.body)) };
+      },
+      reply: async (v, message, text) => void (await adapter(v).sendText(message.from, text)),
+    },
   });
 }
 
@@ -101,16 +140,25 @@ export function smtpConnector<TCtx extends object = ServerContext>(): ConnectorD
     from: v.from!,
     publicOnly: true,
   });
+  const imap = (v: Record<string, string>): ImapOptions => ({
+    host: v.imapHost!,
+    port: v.imapPort ? Number(v.imapPort) : 993,
+    user: v.user ?? '',
+    ...(v.pass ? { pass: v.pass } : {}),
+    publicOnly: true,
+  });
   return defineConnector<TCtx>({
     id: 'email-smtp',
-    label: 'E-mail (SMTP)',
-    description: 'Os operadores enviam e-mails pela conta de envio da empresa. Sempre com criptografia.',
+    label: 'E-mail',
+    description: 'Os operadores enviam e-mails pela conta da empresa e, com o IMAP preenchido, respondem aos que chegam. Sempre com criptografia.',
     fields: [
       { name: 'host', label: 'Servidor SMTP', placeholder: 'smtp.suaempresa.com.br' },
       { name: 'port', label: 'Porta', optional: true, placeholder: '587', help: '587 (STARTTLS) ou 465 (SSL).' },
       { name: 'user', label: 'Usuário', optional: true, placeholder: 'atendimento@suaempresa.com.br' },
       { name: 'pass', label: 'Senha', secret: true, optional: true, help: 'No Gmail e no Microsoft 365, use uma senha de app.' },
       { name: 'from', label: 'Remetente', placeholder: 'Atendimento <atendimento@suaempresa.com.br>' },
+      { name: 'imapHost', label: 'Servidor IMAP (para receber)', optional: true, placeholder: 'imap.suaempresa.com.br', help: 'Com ele, a caixa de entrada é lida a cada minuto. Usa o mesmo usuário e senha.' },
+      { name: 'imapPort', label: 'Porta IMAP', optional: true, placeholder: '993' },
     ],
     async test(v) {
       if (v.port && !/^\d{1,5}$/.test(v.port)) return 'A porta é um número (ex.: 587).';
@@ -119,14 +167,50 @@ export function smtpConnector<TCtx extends object = ServerContext>(): ConnectorD
       } catch {
         return 'O remetente precisa ser um e-mail (ex.: Atendimento <atendimento@empresa.com.br>).';
       }
+      if (v.imapHost && !v.user) return 'Para receber, preencha o usuário (o mesmo da caixa de entrada).';
+      if (v.imapPort && !/^\d{1,5}$/.test(v.imapPort)) return 'A porta IMAP é um número (ex.: 993).';
       try {
         await verifySmtp(smtp(v));
-        return true;
       } catch (error) {
         return failure(error);
       }
+      if (!v.imapHost) return true;
+      try {
+        // Entra, abre a caixa e sai, sem ler nem marcar nada.
+        await fetchUnread(imap(v), { limit: 0 });
+        return true;
+      } catch (error) {
+        return `O envio funcionou, mas a leitura não: ${failure(error)}`;
+      }
     },
     tools: (values) => emailTools<TCtx>({ smtp: async (ctx) => smtp(await values(ctx)) }),
+    inbound: {
+      channel: 'email',
+      conversation: 'message',
+      active: (v) => !!v.imapHost,
+      steps: (v) => [{ label: 'Caixa lida a cada minuto', value: `${v.user} em ${v.imapHost}` }],
+      async poll(v) {
+        const emails = await fetchUnread(imap(v), { limit: 20, markSeen: true });
+        return emails
+          .filter((e) => e.text && !AUTOMATIC_SENDER.test(e.from.address.split('@')[0] ?? ''))
+          .map((e) => ({
+            id: e.messageId ?? `uid-${e.uid}`,
+            from: e.from.address,
+            ...(e.from.name ? { contactName: e.from.name } : {}),
+            text: `Assunto: ${e.subject}\n\n${e.text}`,
+            meta: { subject: e.subject, ...(e.messageId ? { messageId: e.messageId } : {}) },
+          }));
+      },
+      async reply(v, message, text) {
+        const subject = message.meta?.subject ?? '';
+        await sendSmtp(smtp(v), {
+          to: [message.from],
+          subject: /^re:/i.test(subject) ? subject : `Re: ${subject}`,
+          text,
+          ...(message.meta?.messageId ? { inReplyTo: message.meta.messageId } : {}),
+        });
+      },
+    },
   });
 }
 

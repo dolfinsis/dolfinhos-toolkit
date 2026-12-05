@@ -1,7 +1,7 @@
 import * as net from 'node:net';
 import * as tls from 'node:tls';
 import { redactSecrets } from '@dolfinhos/core';
-import { htmlToText } from './web.js';
+import { assertPublicHost, htmlToText, publicLookup } from './web.js';
 
 export interface ImapOptions {
   host: string;
@@ -18,6 +18,8 @@ export interface ImapOptions {
   requireTLS?: boolean;
   /** Padrão: 20 s. */
   timeoutMs?: number;
+  /** Recusa servidor na rede interna (para hosts digitados pela empresa). Padrão: não. */
+  publicOnly?: boolean;
 }
 
 export interface InboundEmail {
@@ -222,7 +224,9 @@ export async function fetchUnread(options: ImapOptions, settings: { limit?: numb
   const port = options.port ?? 993;
   const requireTLS = options.requireTLS !== false;
   if (requireTLS && port !== 993) throw new Error('Use a porta 993 (IMAP com TLS).');
-  const socket: net.Socket = requireTLS ? tls.connect({ host: options.host, port, servername: options.host }) : net.connect({ host: options.host, port });
+  if (options.publicOnly) await assertPublicHost(options.host);
+  const lookup = options.publicOnly ? { lookup: publicLookup as any } : {};
+  const socket: net.Socket = requireTLS ? tls.connect({ host: options.host, port, servername: options.host, ...lookup }) : net.connect({ host: options.host, port, ...lookup });
   socket.setTimeout(options.timeoutMs ?? 20_000, () => socket.destroy(new Error('O servidor de e-mail demorou demais para responder.')));
   const imap = imapSession(socket);
   const ok = async (text: string, what: string) => {

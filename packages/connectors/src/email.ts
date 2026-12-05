@@ -280,7 +280,7 @@ export interface EmailReplyOptions<TCtx> {
   limit?: number;
 }
 
-const AUTOMATIC = /(^|[.+_-])(no-?reply|mailer-daemon|postmaster|bounce)/i;
+export const AUTOMATIC_SENDER = /(^|[.+_-])(no-?reply|mailer-daemon|postmaster|bounce)/i;
 
 /**
  * Uma rodada da caixa de entrada: lê os e-mails não lidos, cada um vira uma
@@ -289,7 +289,7 @@ const AUTOMATIC = /(^|[.+_-])(no-?reply|mailer-daemon|postmaster|bounce)/i;
  * pede aprovação, a resposta sai depois, pela caixa de aprovações.
  */
 export async function replyToEmails<TCtx>(options: EmailReplyOptions<TCtx>) {
-  const accept = options.accept ?? ((e: InboundEmail) => !!e.text && !AUTOMATIC.test(e.from.address.split('@')[0] ?? ''));
+  const accept = options.accept ?? ((e: InboundEmail) => !!e.text && !AUTOMATIC_SENDER.test(e.from.address.split('@')[0] ?? ''));
   const emails = await fetchUnread(options.imap, { limit: options.limit ?? 20, markSeen: true });
   const results: Array<{ email: InboundEmail; status: string; replied: boolean }> = [];
   for (const email of emails) {
