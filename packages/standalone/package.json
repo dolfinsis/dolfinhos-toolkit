@@ -1,6 +1,6 @@
 {
   "name": "@dolfinhos/standalone",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Dolfinhos como servidor separado, para aplicações em Java, .NET, Go ou Python descritas por OpenAPI.",
   "license": "MIT",
   "keywords": [
