@@ -45,6 +45,8 @@ export interface DynamicAgentSpec {
   maxActions?: number;
   /** Delegado enquanto outro especialista trabalhava: começa quando ele concluir. */
   queued?: boolean;
+  /** Já foi devolvido uma vez por concluir sem chamar as ações de alteração. */
+  nudged?: boolean;
 }
 
 export interface PlanStep {

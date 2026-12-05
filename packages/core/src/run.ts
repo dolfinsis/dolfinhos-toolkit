@@ -487,8 +487,18 @@ export async function* runPod<TCtx extends object = ServerContext>(
       return { type: 'handoff', handoff: { targetAgentId: spec.id, fromAgentId: owner.id, reason: spec.objective, quiet: true } };
     }
     if ('complete' in value) {
-      const parentId = dynamic.get(owner.id)?.parentId ?? pod.entryAgentId;
-      const changes = changesSinceTask(owner);
+      const spec = dynamic.get(owner.id);
+      const parentId = spec?.parentId ?? pod.entryAgentId;
+      const work = actionsOf(owner);
+      if (spec && work && work.tried === 0 && !spec.nudged) {
+        // Uma vez só: na segunda, conclui com o aviso de que nada mudou.
+        dynamic.set(owner.id, { ...spec, nudged: true });
+        throw new Error(
+          `Você não chamou nenhuma das suas ações de alteração (${work.names.join(', ')}). ` +
+            'Chame a que a tarefa pede: elas estão disponíveis para você. Se algo impede, chame concluir_tarefa de novo dizendo o motivo em "pendente".',
+        );
+      }
+      const changes = work?.succeeded ?? null;
       yield* settle(call, 'success', {
         concluido: true,
         resumo: value.complete.summary,
@@ -523,25 +533,43 @@ export async function* runPod<TCtx extends object = ServerContext>(
   }
 
   /**
-   * Alterações (não consultas) que deram certo desde que este especialista
-   * recebeu a tarefa. `null` quando ele só tem consultas: aí não há o que contar.
+   * Ações de alteração deste especialista: quantas ele chamou e quantas deram
+   * certo. `null` quando ele só tem consultas: aí não há o que contar.
    */
-  function changesSinceTask(owner: AgentConfig<TCtx>): number | null {
-    const actions = new Set((owner.tools ?? []).filter((t) => capabilityInfo(t).kind !== 'read').map((t) => t.name));
-    if (actions.size === 0) return null;
-    let count = 0;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const message = messages[i]!;
+  function actionsOf(owner: AgentConfig<TCtx>): { names: string[]; tried: number; succeeded: number } | null {
+    const names = (owner.tools ?? []).filter((t) => capabilityInfo(t).kind !== 'read').map((t) => t.name);
+    if (names.length === 0) return null;
+    const actions = new Set(names);
+    const calls = new Set<string>();
+    let tried = 0;
+    let succeeded = 0;
+    for (const message of messages) {
+      if (message.role === 'assistant' && agentOf(message) === owner.id && typeof message.content !== 'string') {
+        for (const part of message.content) if (part.type === 'tool-call' && actions.has(part.toolName)) calls.add(part.toolCallId);
+      }
       if (message.role !== 'tool') continue;
       for (const part of message.content) {
-        if (part.type !== 'tool-result') continue;
-        // Começo da tarefa: a criação dele (ou o fim da tarefa anterior da fila).
-        if (TASK_BOUNDARIES.has(part.toolName)) return count;
-        const status = (part.providerOptions?.dolfinhos as { status?: string } | undefined)?.status;
-        if (actions.has(part.toolName) && status === 'success') count++;
+        if (part.type !== 'tool-result' || !calls.has(part.toolCallId)) continue;
+        tried++;
+        if ((part.providerOptions?.dolfinhos as { status?: string } | undefined)?.status === 'success') succeeded++;
       }
     }
-    return count;
+    return { names, tried, succeeded };
+  }
+
+  /** Erro de ação que o agente não tem, dizendo o caminho certo (não é falta de permissão). */
+  function unavailableMessage(owner: AgentConfig<TCtx>, toolName: string): string {
+    const worker = dynamic.has(owner.id);
+    if (worker && ORCHESTRATION_TOOLS.has(toolName)) {
+      return `${toolName} indisponível: você é o especialista desta tarefa. Use as suas ações e termine com concluir_tarefa.`;
+    }
+    if (pod.catalog.some((t) => t.name === toolName)) {
+      if (worker) return `${toolName} indisponível: não está entre as ações desta tarefa. Faça o que der com as suas e conte em "pendente" do concluir_tarefa o que precisa dela.`;
+      if (owner.tools?.some((t) => t.name === 'delegar_tarefa')) {
+        return `${toolName} indisponível para você, mas não é falta de permissão: ela roda por especialista. Chame delegar_tarefa com capacidades: ["${toolName}"].`;
+      }
+    }
+    return `Tool "${toolName}" indisponível para este agente.`;
   }
 
   function* settle(
@@ -624,7 +652,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
         await audit(call, hidden, { decision: 'denied', status: 'denied', input: call.input, ...(denied.rule ? { rule: denied.rule } : {}) });
         return { type: 'done' };
       }
-      yield* settle(call, 'error', { error: `Tool "${call.toolName}" indisponível para este agente.` });
+      yield* settle(call, 'error', { error: unavailableMessage(owner, call.toolName) });
       return { type: 'done' };
     }
 
@@ -737,7 +765,12 @@ export async function* runPod<TCtx extends object = ServerContext>(
       });
     }
 
-    const window = historyWindow(messages, pod.maxHistoryMessages, pod.keepMainRequest);
+    // Especialista vê só o pedido e o próprio trabalho; os demais veem o dos especialistas como registro, não como chamadas suas.
+    const window = dynamic.has(current.id)
+      ? { messages: ownHistory(messages, current.id), cut: 0 }
+      : (({ messages: recent, cut }) => ({ messages: workersAsText(recent, (id) => dynamic.has(id), (id) => getAgent(id)?.name ?? id), cut }))(
+          historyWindow(messages, pod.maxHistoryMessages, pod.keepMainRequest),
+        );
     const model = await resolveValue(current.model, promptArgs);
     const modelId = typeof model === 'string' ? model : `${model.provider}:${model.modelId}`;
     const stream = streamText({
@@ -869,8 +902,85 @@ function limitSize(value: JSONValue): JSONValue {
   return { truncated: true, preview: text.slice(0, MAX_TOOL_OUTPUT) };
 }
 
-/** Resultados que marcam o começo da tarefa de um especialista. */
-const TASK_BOUNDARIES = new Set(['delegar_tarefa', 'acionar_operador', 'concluir_tarefa']);
+/** Ferramentas do chefe: um especialista não as usa. */
+const ORCHESTRATION_TOOLS = new Set(['buscar_capacidades', 'delegar_tarefa', 'propor_plano', 'acionar_operador', 'propor_operador']);
+
+/** Agente que gerou uma mensagem do assistente (marca gravada pelo `runPod`). */
+const agentOf = (message: ModelMessage) => (message.providerOptions?.dolfinhos as { agentId?: string } | undefined)?.agentId;
+
+const textOf = (message: ModelMessage) =>
+  typeof message.content === 'string' ? message.content : message.content.map((p) => (p.type === 'text' ? p.text : '')).join('\n');
+
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/**
+ * Histórico de um especialista: o pedido do usuário e só as chamadas e os
+ * resultados dele. Sem as chamadas do chefe, que ele tomaria como suas
+ * ("já tentei e deu indisponível"). A tarefa vai nas instruções do sistema.
+ */
+export function ownHistory(messages: ModelMessage[], agentId: string): ModelMessage[] {
+  const users = messages.filter((m) => m.role === 'user').slice(-10).map(textOf);
+  const last = users.at(-1) ?? '';
+  const main = users.reduce((a, b) => (b.length > a.length ? b : a), '');
+  const request =
+    main !== last && main.trim().length >= 200
+      ? `Pedido principal do usuário:\n${clip(main, MAX_KEPT_REQUEST)}\n\nÚltima mensagem do usuário:\n${clip(last, MAX_KEPT_REQUEST)}`
+      : `Mensagem do usuário:\n${clip(last, MAX_KEPT_REQUEST)}`;
+  const out: ModelMessage[] = [{ role: 'user', content: `[Contexto da conversa. A sua tarefa está nas instruções do sistema.]\n${request}` }];
+  const calls = new Set<string>();
+  for (const message of messages) {
+    if (message.role === 'assistant' && agentOf(message) === agentId) {
+      out.push(message);
+      if (typeof message.content !== 'string') for (const part of message.content) if (part.type === 'tool-call') calls.add(part.toolCallId);
+    } else if (message.role === 'tool') {
+      const content = message.content.filter((part) => part.type === 'tool-result' && calls.has(part.toolCallId));
+      if (content.length) out.push({ ...message, content });
+    }
+  }
+  return out;
+}
+
+/**
+ * Histórico para quem não é especialista: o trabalho dos especialistas vira
+ * um registro em texto, para o chefe não tomar as chamadas deles como suas
+ * (e passar a chamar direto ações que só eles têm).
+ */
+export function workersAsText(messages: ModelMessage[], isWorker: (agentId: string) => boolean, nameOf: (agentId: string) => string): ModelMessage[] {
+  const out: ModelMessage[] = [];
+  const workerCalls = new Map<string, string>();
+  for (const message of messages) {
+    const agentId = message.role === 'assistant' ? agentOf(message) : undefined;
+    if (agentId && isWorker(agentId)) {
+      const lines: string[] = [];
+      if (typeof message.content === 'string') lines.push(message.content);
+      else {
+        for (const part of message.content) {
+          if (part.type === 'text' && part.text.trim()) lines.push(part.text);
+          if (part.type === 'tool-call') {
+            workerCalls.set(part.toolCallId, agentId);
+            lines.push(`chamou ${part.toolName} ${clip(JSON.stringify(part.input ?? {}), 300)}`);
+          }
+        }
+      }
+      if (lines.length) out.push({ role: 'assistant', content: `[Registro: ${nameOf(agentId)} (especialista, não você)]\n${lines.join('\n')}` });
+      continue;
+    }
+    if (message.role === 'tool') {
+      const own = message.content.filter((part) => !(part.type === 'tool-result' && workerCalls.has(part.toolCallId)));
+      const notes = message.content.flatMap((part) => {
+        if (part.type !== 'tool-result' || !workerCalls.has(part.toolCallId)) return [];
+        const value = 'value' in part.output ? part.output.value : part.output;
+        const max = part.toolName === 'concluir_tarefa' ? 8000 : 500;
+        return [`[Registro: ${nameOf(workerCalls.get(part.toolCallId)!)} (especialista, não você)]\nresultado de ${part.toolName}: ${clip(JSON.stringify(value), max)}`];
+      });
+      if (own.length) out.push(own.length === message.content.length ? message : { ...message, content: own });
+      for (const note of notes) out.push({ role: 'assistant', content: note });
+      continue;
+    }
+    out.push(message);
+  }
+  return out;
+}
 
 /** Tamanho máximo da mensagem do usuário mantida fora da janela. */
 const MAX_KEPT_REQUEST = 20_000;

@@ -228,12 +228,13 @@ describe('revisão da Fase B', () => {
     expect(events[0]).toMatchObject({ type: 'agent.active', agentId: 'orquestrador' });
   });
 
-  it('delegações no mesmo passo entram na fila; nada roda depois do concluir; avisa quem concluiu sem alterar', async () => {
+  it('delegações no mesmo passo entram na fila; concluir sem tentar volta uma vez; nada roda depois do concluir', async () => {
     const executed: string[] = [];
     const orq = scriptedModel(
       [
         {
           toolCalls: [
+            { name: 'buscar_capacidades', input: { consulta: 'criar funil' } },
             { name: 'delegar_tarefa', input: { objetivo: 'Primeira tarefa aqui', capacidades: ['criar_funil'] } },
             { name: 'delegar_tarefa', input: { objetivo: 'Segunda tarefa aqui', capacidades: ['criar_funil'] } },
           ],
@@ -244,7 +245,8 @@ describe('revisão da Fase B', () => {
     );
     const worker = scriptedModel(
       [
-        { toolCalls: [{ name: 'concluir_tarefa', input: { resumo: 'pronto' } }, { name: 'ver_funil', input: { id: 'x' } }] },
+        { toolCalls: [{ name: 'concluir_tarefa', input: { resumo: 'pronto' } }] },
+        { toolCalls: [{ name: 'concluir_tarefa', input: { resumo: 'nada a fazer', pendente: 'faltou o nome' } }, { name: 'ver_funil', input: { id: 'x' } }] },
         { toolCalls: [{ name: 'criar_funil', input: { nome: 'Novo' } }] },
         { toolCalls: [{ name: 'concluir_tarefa', input: { resumo: 'criei o funil' } }] },
       ],
@@ -262,12 +264,42 @@ describe('revisão da Fase B', () => {
     expect(results('delegar_tarefa')[1]!.output).toMatchObject({ na_fila: true });
     expect(events.filter((e) => e.type === 'agent.active').map((e) => (e as { agentId: string }).agentId)).toEqual(['orquestrador', 'especialista-1', 'especialista-2', 'orquestrador']);
     expect(executed).toEqual(['criar_funil:{"nome":"Novo"}']); // ver_funil depois do concluir não rodou
-    const [first, second] = results('concluir_tarefa').map((e) => e.output);
-    expect(first).toMatchObject({ alteracoes: 0 });
-    expect(first.aviso).toMatch(/sem nenhuma alteração/);
-    expect(second).toMatchObject({ alteracoes: 1 });
-    expect(second.aviso).toBeUndefined();
+    const [bounced, empty, done] = results('concluir_tarefa');
+    expect(bounced!.status).toBe('error');
+    expect(bounced!.output.error).toMatch(/não chamou nenhuma das suas ações de alteração \(criar_funil\)/);
+    expect(empty!.output).toMatchObject({ alteracoes: 0 });
+    expect(empty!.output.aviso).toMatch(/sem nenhuma alteração/);
+    expect(done!.output).toMatchObject({ alteracoes: 1 });
+    expect(done!.output.aviso).toBeUndefined();
     expect(result.agents!.map((a) => a.queued)).toEqual([undefined, undefined]);
+
+    // O especialista vê o pedido e só o próprio trabalho: nada das chamadas do chefe.
+    const first = JSON.stringify(worker.doStreamCalls[0]!.prompt.slice(1));
+    expect(first).toContain('vai');
+    expect(first).not.toContain('buscar_capacidades');
+    expect(first).not.toContain('delegar_tarefa');
+    const second = JSON.stringify(worker.doStreamCalls[2]!.prompt.slice(1));
+    expect(second).not.toContain('nada a fazer'); // trabalho do especialista-1
+    // O chefe vê o trabalho dos especialistas como registro, não como chamadas dele.
+    const chief = orq.doStreamCalls[1]!.prompt;
+    const chiefCalls = chief.flatMap((m) => (m.role === 'assistant' && typeof m.content !== 'string' ? m.content.filter((p) => p.type === 'tool-call').map((p: any) => p.toolName) : []));
+    expect(chiefCalls).toEqual(['buscar_capacidades', 'delegar_tarefa', 'delegar_tarefa']);
+    expect(JSON.stringify(chief)).toContain('[Registro: Especialista (especialista, não você)]');
+    expect(JSON.stringify(chief)).toContain('criei o funil');
+  });
+
+  it('ação de especialista chamada pelo chefe, ou do chefe chamada pelo especialista, explica o caminho', async () => {
+    const orq = scriptedModel(
+      [{ toolCalls: [{ name: 'criar_funil', input: { nome: 'x' } }] }, { toolCalls: [{ name: 'delegar_tarefa', input: { objetivo: 'Criar o funil x', capacidades: ['criar_funil'] } }] }],
+      'orq',
+    );
+    const worker = scriptedModel([{ toolCalls: [{ name: 'delegar_tarefa', input: { objetivo: 'outra coisa', capacidades: ['criar_funil'] } }, { name: 'excluir_fase', input: { id: 'a' } }] }], 'worker');
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog([]), model: orq, workerModel: worker, maxTurns: 3 });
+    const { events } = await collect({ pod, ctx, message: 'vai' });
+    const errors = events.filter((e) => e.type === 'tool.result' && e.status === 'error').map((e) => (e as { output: { error: string } }).output.error);
+    expect(errors[0]).toMatch(/criar_funil indisponível para você, mas não é falta de permissão.*delegar_tarefa/);
+    expect(errors[1]).toMatch(/delegar_tarefa indisponível: você é o especialista/);
+    expect(errors[2]).toMatch(/excluir_fase indisponível: não está entre as ações desta tarefa/);
   });
 
   it('mensagem nova tira da fila o que não começou', async () => {
