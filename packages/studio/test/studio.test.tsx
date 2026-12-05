@@ -51,6 +51,7 @@ function fakeServer() {
     status: 'off',
     values: {},
     actions: [{ name: 'whatsapp_enviar', title: 'Enviar WhatsApp' }],
+    inbound: { kind: 'webhook', active: true, path: '/inbound/whatsapp-cloud/t1', steps: [{ label: 'URL de retorno', value: '{url}' }, { label: 'Token de verificação', value: 'verif-123' }] },
   };
   let memory: MemoryItem[] = [
     {
@@ -372,6 +373,7 @@ describe('Dolfinhos Studio', () => {
     renderStudio(server, { section: 'connectors' });
     expect(await screen.findByText('Dá aos operadores: Enviar WhatsApp')).toBeTruthy();
     expect(screen.getByText('Não configurado')).toBeTruthy();
+    expect(screen.getByText(/Também responde às mensagens que chegam/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Configurar' }));
     const link = screen.getByRole('link', { name: 'Como conseguir estes dados' });
     expect(link.getAttribute('rel')).toBe('noopener noreferrer');
@@ -391,6 +393,17 @@ describe('Dolfinhos Studio', () => {
     expect(screen.getByText('Ligado')).toBeTruthy();
     expect(document.body.textContent).not.toContain('token-bom');
 
+    // Recebe: o endereço completo do webhook e o token, prontos para copiar.
+    expect(screen.getByText('Recebendo')).toBeTruthy();
+    const url = screen.getByLabelText('URL de retorno') as HTMLInputElement;
+    expect(url.value).toBe(new URL('/dolfinhos/inbound/whatsapp-cloud/t1', window.location.href).href);
+    expect((screen.getByLabelText('Token de verificação') as HTMLInputElement).value).toBe('verif-123');
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Copiar' })[0]!);
+    expect(await screen.findByRole('button', { name: 'Copiado' })).toBeTruthy();
+    expect(writeText).toHaveBeenCalledWith(url.value);
+
     // Editar de novo: o token salvo não volta; em branco, o servidor mantém.
     fireEvent.click(screen.getByRole('button', { name: 'Editar' }));
     expect((screen.getByLabelText('Token de acesso') as HTMLInputElement).value).toBe('');
@@ -399,6 +412,7 @@ describe('Dolfinhos Studio', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Desligar' }));
     expect(await screen.findByText(/Desligado. Os dados continuam salvos/)).toBeTruthy();
+    expect(screen.getByText('Só envia')).toBeTruthy();
     expect(server.calls.find((c) => c.path.endsWith('/enabled'))?.body).toEqual({ enabled: false });
   });
 

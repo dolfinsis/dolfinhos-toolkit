@@ -636,3 +636,25 @@
 .dlf-link-button:hover {
   text-decoration-thickness: 2px;
 }
+
+/* Conectores: o que colar no provedor para receber mensagens. */
+.dlf-inbound {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.dlf-copy {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.dlf-copy .dlf-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.dlf-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.875rem;
+}

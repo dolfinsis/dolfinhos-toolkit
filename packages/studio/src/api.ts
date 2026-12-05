@@ -327,6 +327,11 @@ export interface Connector {
   values: Record<string, string>;
   actions: Array<{ name: string; title: string }>;
   updatedAt?: string;
+  /**
+   * Também recebe mensagens. `path` é o webhook (relativo ao endpoint) ou `null`
+   * quando o servidor lê a caixa sozinho; em `steps`, `{url}` vira o endereço completo.
+   */
+  inbound?: { kind: 'webhook' | 'poll'; active: boolean; path: string | null; steps: Array<{ label: string; value: string }>; note?: string };
 }
 
 /** Provedor de IA e se a empresa já cadastrou a chave (só o final dela vem do servidor). */
@@ -440,6 +445,8 @@ export function createStudioClient(options: StudioClientOptions = {}) {
   };
 
   return {
+    /** Endereço das rotas (ex.: `/dolfinhos`), para montar o do webhook. */
+    endpoint,
     /** Chama `listener` quando chega o aviso `type` (ex.: `board.changed`). Devolve a função que cancela. */
     live(type: string, listener: () => void) {
       const set = live.get(type) ?? new Set();

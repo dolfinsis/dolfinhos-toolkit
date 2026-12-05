@@ -8,6 +8,63 @@ const STATUS = {
   off: <Badge>Não configurado</Badge>,
 };
 
+/** Um valor para colar no provedor: seleciona ao focar e copia com um clique. */
+function CopyValue({ label, value }: { label: string; value: string }) {
+  const id = useId();
+  const [copied, setCopied] = useState<'ok' | 'fail' | null>(null);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied('ok');
+    } catch {
+      setCopied('fail');
+    }
+    setTimeout(() => setCopied(null), 2000);
+  }
+  return (
+    <Field label={label} htmlFor={id} {...(copied === 'fail' ? { hint: 'Não deu para copiar sozinho: selecione o texto e copie.' } : {})}>
+      <div className="dlf-copy">
+        <input id={id} className="dlf-input dlf-mono" readOnly value={value} onFocus={(e) => e.target.select()} />
+        <Button variant="ghost" onClick={copy}>
+          {copied === 'ok' ? 'Copiado' : 'Copiar'}
+        </Button>
+      </div>
+      <span className="dlf-sr-only" aria-live="polite">
+        {copied === 'ok' ? `${label} copiado` : ''}
+      </span>
+    </Field>
+  );
+}
+
+/** Se o conector responde às mensagens que chegam e o que colar no provedor para isso. */
+function InboundInfo({ connector }: { connector: Connector }) {
+  const { client } = useStudio();
+  const inbound = connector.inbound;
+  if (!inbound) return null;
+  if (connector.status === 'off') return <p className="dlf-item-meta">Também responde às mensagens que chegam. Depois de ligar, aparece aqui o que colar no provedor.</p>;
+  const url = inbound.path ? new URL(client.endpoint + inbound.path, window.location.href).href : '';
+  const receiving = inbound.active && connector.status === 'on';
+  return (
+    <div className="dlf-inbound">
+      <p className="dlf-item-meta">
+        {receiving ? <Badge tone="success">Recebendo</Badge> : <Badge>Só envia</Badge>}{' '}
+        {receiving && inbound.kind === 'poll' && 'A caixa é lida a cada minuto e cada mensagem é respondida pelo mesmo canal.'}
+        {receiving && inbound.kind === 'webhook' && 'Cada mensagem que chega é respondida pelo mesmo canal.'}
+        {!receiving && !inbound.note && connector.status === 'paused' && 'Desligado: as mensagens que chegarem ficam sem resposta.'}
+        {inbound.note}
+      </p>
+      {inbound.active && inbound.steps.length > 0 && (
+        <>
+          <p className="dlf-hint">No painel do provedor, cadastre:</p>
+          {inbound.steps.map((step) => (
+            <CopyValue key={step.label} label={step.label} value={step.value.replaceAll('{url}', url)} />
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Preenche os dados, testa no provedor e liga. Segredo em branco mantém o salvo. */
@@ -187,6 +244,7 @@ function ConnectorItem({ connector, onChange }: { connector: Connector; onChange
           )}
         </div>
       </div>
+      {!editing && <InboundInfo connector={connector} />}
       {message && <Notice tone={message.tone}>{message.text}</Notice>}
       {editing && (
         <ConnectorForm
