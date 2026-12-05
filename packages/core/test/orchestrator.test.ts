@@ -228,7 +228,7 @@ describe('revisão da Fase B', () => {
     expect(events[0]).toMatchObject({ type: 'agent.active', agentId: 'orquestrador' });
   });
 
-  it('um especialista por vez; nada roda depois do concluir no mesmo passo', async () => {
+  it('delegações no mesmo passo entram na fila; nada roda depois do concluir; avisa quem concluiu sem alterar', async () => {
     const executed: string[] = [];
     const orq = scriptedModel(
       [
@@ -242,13 +242,53 @@ describe('revisão da Fase B', () => {
       ],
       'orq',
     );
-    const worker = scriptedModel([{ toolCalls: [{ name: 'concluir_tarefa', input: { resumo: 'pronto' } }, { name: 'ver_funil', input: { id: 'x' } }] }], 'worker');
+    const worker = scriptedModel(
+      [
+        { toolCalls: [{ name: 'concluir_tarefa', input: { resumo: 'pronto' } }, { name: 'ver_funil', input: { id: 'x' } }] },
+        { toolCalls: [{ name: 'criar_funil', input: { nome: 'Novo' } }] },
+        { toolCalls: [{ name: 'concluir_tarefa', input: { resumo: 'criei o funil' } }] },
+      ],
+      'worker',
+    );
     const pod = createOrchestrator({ name: 'p', capabilities: catalog(executed), model: orq, workerModel: worker });
-    const { events, result } = await collect({ pod, ctx, message: 'vai' });
-    const delegations = events.filter((e) => e.type === 'tool.result' && e.toolName === 'delegar_tarefa');
-    expect(delegations.map((e) => (e as { status: string }).status)).toEqual(['success', 'error']);
-    expect(result.agents).toHaveLength(1);
-    expect(executed).toEqual([]); // ver_funil depois do concluir não rodou
+    const r1 = await collect({ pod, ctx, message: 'vai' });
+    // A criação pede aprovação: a fila sobrevive à pausa entre as duas execuções.
+    expect(r1.result.pending!.call.toolName).toBe('criar_funil');
+    const r2 = await collect({ pod, ctx, ...r1.result, approval: { executionId: r1.result.pending!.executionId, approved: true } });
+    const events = [...r1.events, ...r2.events.slice(1)];
+    const result = r2.result;
+    const results = (name: string) => events.filter((e) => e.type === 'tool.result' && e.toolName === name) as Array<{ status: string; output: any }>;
+    expect(results('delegar_tarefa').map((e) => e.status)).toEqual(['success', 'success']);
+    expect(results('delegar_tarefa')[1]!.output).toMatchObject({ na_fila: true });
+    expect(events.filter((e) => e.type === 'agent.active').map((e) => (e as { agentId: string }).agentId)).toEqual(['orquestrador', 'especialista-1', 'especialista-2', 'orquestrador']);
+    expect(executed).toEqual(['criar_funil:{"nome":"Novo"}']); // ver_funil depois do concluir não rodou
+    const [first, second] = results('concluir_tarefa').map((e) => e.output);
+    expect(first).toMatchObject({ alteracoes: 0 });
+    expect(first.aviso).toMatch(/sem nenhuma alteração/);
+    expect(second).toMatchObject({ alteracoes: 1 });
+    expect(second.aviso).toBeUndefined();
+    expect(result.agents!.map((a) => a.queued)).toEqual([undefined, undefined]);
+  });
+
+  it('mensagem nova tira da fila o que não começou', async () => {
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog([]), model: scriptedModel([{ text: 'ok' }], 'orq') });
+    const agents = [{ id: 'especialista-1', name: 'E', objective: 'esperando', capabilities: ['criar_funil'], parentId: 'orquestrador', queued: true }];
+    const { result } = await collect({ pod, ctx, message: 'outra coisa', agents });
+    expect(result.agents![0]!.queued).toBeUndefined();
+  });
+
+  it('texto longo no plano e na delegação é cortado em vez de recusado', async () => {
+    const longo = 'x'.repeat(400);
+    const orq = scriptedModel(
+      [{ toolCalls: [{ name: 'propor_plano', input: { passos: [{ descricao: longo, capacidades: ['criar_funil'] }] } }] }],
+      'orq',
+    );
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog([]), model: orq });
+    const { events } = await collect({ pod, ctx, message: 'plano' });
+    const approval = events.find((e) => e.type === 'tool.approval_required') as { summary?: string } | undefined;
+    expect(approval).toBeDefined();
+    expect(approval!.summary).toContain(`${'x'.repeat(299)}…`);
+    expect(approval!.summary).not.toContain('x'.repeat(300));
   });
 
   it('a busca casa plurais e as ferramentas internas ignoram regras de leitura', async () => {

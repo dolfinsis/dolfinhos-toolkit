@@ -2,7 +2,7 @@ import type { ModelMessage } from 'ai';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createPod, defineTool, initialChatState, reduceChatEvent, type ChatState } from '../src/index.js';
-import { closeOrphanCalls, recentWindow } from '../src/run.js';
+import { closeOrphanCalls, historyWindow, recentWindow } from '../src/run.js';
 import { collect, scriptedModel } from './helpers.js';
 
 // Cenários vindos da revisão de código: cada teste reproduz um defeito corrigido.
@@ -117,6 +117,27 @@ describe('regressões', () => {
     expect(window[0]).toEqual({ role: 'user', content: 'u3' });
     expect(window).toHaveLength(4);
     expect(recentWindow(history, 100)).toBe(history);
+  });
+
+  it('a janela cortada mantém o pedido longo do usuário e avisa quantas saíram', () => {
+    const pedido = `Configure assim: ${'detalhe '.repeat(60)}`;
+    const history: ModelMessage[] = [
+      { role: 'user', content: pedido },
+      { role: 'assistant', content: 'Plano pronto, aprova?' },
+      { role: 'user', content: 'sim' },
+      { role: 'assistant', content: 'Feito em parte, sigo?' },
+      { role: 'user', content: 'sim' },
+      { role: 'assistant', content: 'ok' },
+    ];
+    const { messages, cut } = historyWindow(history, 2);
+    expect(cut).toBe(4);
+    expect(messages).toHaveLength(3);
+    expect(messages[0]!.content).toContain(pedido);
+    expect(messages.slice(1)).toEqual(history.slice(4));
+    expect(historyWindow(history, 2, false).messages).toEqual(history.slice(4));
+    expect(historyWindow(history, 100)).toEqual({ messages: history, cut: 0 });
+    // Só respostas curtas cortadas: nada a manter.
+    expect(historyWindow(history.slice(2), 2).messages).toEqual(history.slice(4));
   });
 
   it('corta saída de tool gigante', async () => {

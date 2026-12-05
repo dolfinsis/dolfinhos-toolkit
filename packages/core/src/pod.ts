@@ -70,6 +70,11 @@ export interface PodConfig<TCtx extends object = ServerContext> {
   maxTurns?: number;
   /** Quantas mensagens do histórico vão para o modelo. Padrão: 60. */
   maxHistoryMessages?: number;
+  /**
+   * Quando a janela corta o histórico, mantém no começo a mensagem mais longa
+   * do usuário entre as cortadas (em geral o pedido com o conteúdo). Padrão: sim.
+   */
+  keepMainRequest?: boolean;
   /** Liga a criação de especialistas sob demanda (use `createOrchestrator`). */
   orchestration?: OrchestrationConfig;
 }
@@ -80,6 +85,7 @@ export interface Pod<TCtx extends object = ServerContext> {
   entryAgentId: string;
   maxTurns: number;
   maxHistoryMessages: number;
+  keepMainRequest: boolean;
   instructions?: Resolvable<string, TCtx>;
   context?: (args: PromptArgs<TCtx>) => unknown | Promise<unknown>;
   agents: ReadonlyMap<string, AgentConfig<TCtx>>;
@@ -131,6 +137,7 @@ export function createPod<TCtx extends object = ServerContext>(config: PodConfig
     entryAgentId: config.entryAgentId,
     maxTurns,
     maxHistoryMessages: config.maxHistoryMessages ?? 60,
+    keepMainRequest: config.keepMainRequest ?? true,
     instructions: config.instructions,
     context: config.context,
     agents,
