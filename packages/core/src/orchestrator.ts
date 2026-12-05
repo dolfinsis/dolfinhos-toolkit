@@ -43,6 +43,8 @@ export interface DynamicAgentSpec {
   operatorId?: string;
   /** Limite de ações do operador por execução. */
   maxActions?: number;
+  /** Delegado enquanto outro especialista trabalhava: começa quando ele concluir. */
+  queued?: boolean;
 }
 
 export interface PlanStep {
@@ -138,6 +140,17 @@ export function isDirective(output: unknown): output is Record<typeof DIRECTIVE,
   return Boolean(output && typeof output === 'object' && DIRECTIVE in output);
 }
 
+/**
+ * Texto que passa do limite é cortado (com "…") em vez de recusado: a recusa
+ * faz o modelo gastar uma volta só para encurtar.
+ */
+const clipped = (max: number, min = 0) =>
+  z
+    .string()
+    .trim()
+    .min(min)
+    .transform((text) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text));
+
 function orchestratorTools(names: Set<string>, titles: Map<string, string>) {
   const known = (list: string[]) => list.filter((n) => !names.has(n));
 
@@ -165,9 +178,11 @@ function orchestratorTools(names: Set<string>, titles: Map<string, string>) {
     description:
       'Cria um agente especialista para executar uma tarefa com as ações indicadas (nomes vindos de buscar_capacidades). Ele assume a conversa, faz o trabalho e devolve um resumo.',
     parameters: z.object({
-      objetivo: z.string().trim().min(5).max(500).describe('O que o especialista deve fazer, com os dados que você já tem (IDs, nomes, valores).'),
+      objetivo: clipped(2000, 5).describe('O que o especialista deve fazer, com os dados que você já tem (IDs, nomes, valores).'),
       capacidades: z.array(z.string()).min(1).max(15).describe('Nomes das ações que ele pode usar.'),
-      instrucoes: z.string().max(2000).optional(),
+      instrucoes: clipped(12_000)
+        .optional()
+        .describe('Tudo o que ele precisa e não está no objetivo: textos, listas, valores e regras do pedido, completos. Mensagens antigas da conversa podem não chegar até ele.'),
       nome: z.string().trim().max(60).optional().describe('Nome curto do especialista, ex.: "Especialista em funil".'),
     }),
     execute: async ({ objetivo, capacidades, instrucoes, nome }, _ctx, meta) => {
@@ -186,7 +201,7 @@ function orchestratorTools(names: Set<string>, titles: Map<string, string>) {
   });
 
   const stepSchema = z.object({
-    descricao: z.string().trim().min(3).max(300),
+    descricao: clipped(300, 3).describe('Uma frase curta (até 300 caracteres; o excesso é cortado).'),
     capacidades: z.array(z.string()).min(1).max(10),
     vezes: z.number().int().min(1).max(20).optional().describe('Quantas vezes essas ações rodam neste passo (ex.: 3 fases = 3).'),
   });
@@ -200,7 +215,7 @@ function orchestratorTools(names: Set<string>, titles: Map<string, string>) {
     description:
       'Mostra ao usuário o plano de um pedido com duas ou mais alterações, para ele aprovar tudo de uma vez. Depois de aprovado, delegue a execução.',
     parameters: z
-      .object({ resumo: z.string().max(300).optional(), passos: z.array(stepSchema).min(1).max(15) })
+      .object({ resumo: clipped(300).optional(), passos: z.array(stepSchema).min(1).max(15) })
       .superRefine((value, ctx) => {
         const bad = known(value.passos.flatMap((p) => p.capacidades));
         if (bad.length) ctx.addIssue({ code: 'custom', message: `Ações inexistentes: ${[...new Set(bad)].join(', ')}. Use buscar_capacidades.` });
@@ -231,8 +246,8 @@ function orchestratorTools(names: Set<string>, titles: Map<string, string>) {
     kind: 'read',
     description: 'Devolve a conversa ao orquestrador com o resumo do que você fez. Chame quando terminar ou se não conseguir continuar.',
     parameters: z.object({
-      resumo: z.string().trim().min(3).max(2000),
-      pendente: z.string().max(1000).optional().describe('O que ficou por fazer ou precisa do usuário.'),
+      resumo: clipped(4000, 3).describe('O que você alterou de fato (registros, campos, valores) e o que só consultou.'),
+      pendente: clipped(2000).optional().describe('O que ficou por fazer ou precisa do usuário.'),
     }),
     execute: ({ resumo, pendente }) => directive({ complete: { summary: resumo, ...(pendente ? { pending: pendente } : {}) } }),
   });
@@ -314,9 +329,12 @@ function operatorTools<TCtx extends object>(config: OrchestratorOperators<TCtx>)
       'Passa uma tarefa para um operador da equipe (ids na lista "Equipe"). Ele assume a conversa com as ações da função dele, faz o trabalho e devolve um resumo.',
     parameters: z.object({
       operador: z.string().trim().min(1).max(48).describe('Id do operador.'),
-      objetivo: z.string().trim().min(5).max(500).describe('O que ele deve fazer, com os dados que você já tem (IDs, nomes, valores).'),
+      objetivo: clipped(2000, 5).describe('O que ele deve fazer, com os dados que você já tem (IDs, nomes, valores).'),
+      instrucoes: clipped(12_000)
+        .optional()
+        .describe('Tudo o que ele precisa e não está no objetivo: textos, listas, valores e regras do pedido, completos. Mensagens antigas da conversa podem não chegar até ele.'),
     }),
-    execute: async ({ operador, objetivo }, ctx: TCtx, meta) => {
+    execute: async ({ operador, objetivo, instrucoes }, ctx: TCtx, meta) => {
       const op = await config.store.get(tenantOf(ctx), operador);
       if (!op || op.id === CHIEF_OPERATOR_ID || op.status !== 'active') throw new Error(`Operador "${operador}" não existe ou não está ativo. Use um id da lista "Equipe".`);
       // Só o que a política deixa este contexto usar: o operador nunca ganha mais do que quem pediu.
@@ -324,7 +342,7 @@ function operatorTools<TCtx extends object>(config: OrchestratorOperators<TCtx>)
       if (!allowed.length) throw new Error(`${op.name} não tem ações permitidas para esta pessoa. Resolva você ou peça a quem administra para ajustar a função dele.`);
       const blocked = await limitReached(config, tenantOf(ctx), op);
       if (blocked) throw new Error(blocked);
-      const instructions = [operatorInstructions(op), await operatorMemory(config, ctx, op)].filter(Boolean).join('\n');
+      const instructions = [operatorInstructions(op), await operatorMemory(config, ctx, op), instrucoes].filter(Boolean).join('\n');
       return directive({
         spawn: {
           name: op.name,
@@ -444,6 +462,8 @@ export interface OrchestratorConfig<TCtx extends object = ServerContext> {
   agents?: AgentConfig<TCtx>[];
   maxTurns?: number;
   maxHistoryMessages?: number;
+  /** Veja `PodConfig.keepMainRequest`. Padrão: sim. */
+  keepMainRequest?: boolean;
   maxWorkers?: number;
   /**
    * Operadores da empresa: o orquestrador vira o operador-chefe (nome,
@@ -459,8 +479,14 @@ const ORCHESTRATION_RULES =
   '- Para mudar alguma coisa: use buscar_capacidades para achar as ações certas (nunca invente nomes de ação).\n' +
   '- Pedido com duas ou mais alterações: chame propor_plano com os passos e as ações de cada um, para o usuário aprovar tudo de uma vez. ' +
   'Conte as repetições em "vezes" (ex.: renomear 3 fases = vezes 3). Depois de aprovado, delegue.\n' +
-  '- Para executar: chame delegar_tarefa com um objetivo completo (inclua IDs e dados que você já levantou) e as ações necessárias. ' +
-  'Um especialista é criado, faz o trabalho e devolve um resumo; então responda ao usuário com o resultado.\n' +
+  '- Para executar: chame delegar_tarefa com um objetivo completo (inclua IDs e dados que você já levantou) e as ações necessárias; ' +
+  'textos, listas e regras do pedido vão inteiros em "instrucoes", porque mensagens antigas da conversa podem não chegar até ele.\n' +
+  '- A delegação acontece na hora, dentro desta mesma resposta: o especialista trabalha e devolve o resumo antes de você responder. ' +
+  'Quando o resumo chega, o trabalho dele acabou. Nada roda em segundo plano: nunca diga que ele "ainda está trabalhando", ' +
+  'que a tarefa "vai rodar" ou que você vai conferir depois. Responda com o que foi feito, conferindo com as consultas se precisar.\n' +
+  '- Se o resultado de concluir_tarefa trouxer "aviso" (nenhuma alteração feita), diga ao usuário que nada mudou e por quê; ' +
+  'não apresente como concluído. Você pode delegar de novo com um objetivo mais claro.\n' +
+  '- Várias tarefas: pode delegar uma depois da outra; elas rodam em sequência, cada especialista quando o anterior concluir.\n' +
   '- Exclusões e mensagens para clientes pedem aprovação uma a uma, mesmo dentro de um plano.\n' +
   '- Se o usuário recusar um plano ou uma ação, não tente de novo: pergunte o que ele prefere.';
 
@@ -495,6 +521,7 @@ export function createOrchestrator<TCtx extends object = ServerContext>(config: 
     agents: [orchestrator, ...(config.agents ?? [])],
     maxTurns: config.maxTurns ?? 20,
     ...(config.maxHistoryMessages ? { maxHistoryMessages: config.maxHistoryMessages } : {}),
+    ...(config.keepMainRequest === false ? { keepMainRequest: false } : {}),
     ...(config.instructions ? { instructions: config.instructions } : {}),
     ...(config.context ? { context: config.context } : {}),
     orchestration: {
@@ -532,7 +559,9 @@ export function buildWorker<TCtx extends object>(pod: Pod<TCtx>, spec: DynamicAg
       'Use só as ferramentas que recebeu; busque IDs com as consultas antes de alterar e confira o resultado depois de criar algo. ' +
         'Chame a ferramenta de alteração direto: a aprovação, quando for preciso, aparece para o usuário na tela. ' +
         'Resultado com rejectedBy "user" quer dizer que o usuário recusou: não tente de novo. ' +
-        'Ao terminar, ou se não conseguir continuar, chame concluir_tarefa com um resumo do que fez e do que ficou pendente.',
+        'Você não cria outros especialistas: faça você mesmo o que estiver nas suas ferramentas. ' +
+        'Ao terminar, ou se não conseguir continuar, chame concluir_tarefa com um resumo do que alterou de fato e do que ficou pendente. ' +
+        'Só diga que alterou algo se a ferramenta de alteração respondeu com sucesso.',
     ]
       .filter(Boolean)
       .join('\n'),

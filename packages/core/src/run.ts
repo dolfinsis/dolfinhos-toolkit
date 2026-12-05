@@ -147,6 +147,10 @@ export async function* runPod<TCtx extends object = ServerContext>(
   while (input.message !== undefined && dynamic.has(agent.id)) {
     agent = getAgent(dynamic.get(agent.id)!.parentId) ?? getAgent(pod.entryAgentId)!;
   }
+  // ...e as tarefas que esperavam na fila do pedido anterior não começam mais.
+  if (input.message !== undefined) {
+    for (const [id, { queued, ...spec }] of dynamic) if (queued) dynamic.set(id, spec);
+  }
   let queue: QueuedToolCall[] = [];
   let handoff: PendingApproval['handoff'];
   /** Transferência que trouxe o agente atual nesta execução (entra no prompt dele). */
@@ -465,19 +469,42 @@ export async function* runPod<TCtx extends object = ServerContext>(
     if ('spawn' in value) {
       const orchestration = pod.orchestration;
       if (!orchestration) throw new Error('Este assistente não cria especialistas.');
-      if (handoff?.quiet) throw new Error('Um especialista por vez: espere este concluir antes de criar outro.');
       if (spawnedThisRun >= orchestration.maxWorkers) throw new Error('Limite de especialistas deste pedido atingido.');
       let n = Math.max(0, ...[...dynamic.keys()].map((id) => Number(id.split('-').pop()) || 0)) + 1;
       while (dynamic.has(`especialista-${n}`) || pod.agents.has(`especialista-${n}`)) n++;
       spawnedThisRun++;
-      const spec: DynamicAgentSpec = { ...value.spawn, id: `especialista-${n}`, parentId: owner.id };
+      // Já há um especialista assumindo neste passo: este espera a vez, na ordem pedida.
+      const queued = handoff?.quiet === true;
+      const spec: DynamicAgentSpec = { ...value.spawn, id: `especialista-${n}`, parentId: owner.id, ...(queued ? { queued: true } : {}) };
       dynamic.set(spec.id, spec);
-      yield* settle(call, 'success', { especialista: spec.name, objetivo: spec.objective, acoes: spec.capabilities });
+      yield* settle(call, 'success', {
+        especialista: spec.name,
+        objetivo: spec.objective,
+        acoes: spec.capabilities,
+        ...(queued ? { na_fila: true, aviso: 'Começa quando o especialista anterior concluir, ainda nesta resposta.' } : {}),
+      });
+      if (queued) return { type: 'done' };
       return { type: 'handoff', handoff: { targetAgentId: spec.id, fromAgentId: owner.id, reason: spec.objective, quiet: true } };
     }
     if ('complete' in value) {
       const parentId = dynamic.get(owner.id)?.parentId ?? pod.entryAgentId;
-      yield* settle(call, 'success', { concluido: true, resumo: value.complete.summary, ...(value.complete.pending ? { pendente: value.complete.pending } : {}) });
+      const changes = changesSinceTask(owner);
+      yield* settle(call, 'success', {
+        concluido: true,
+        resumo: value.complete.summary,
+        ...(value.complete.pending ? { pendente: value.complete.pending } : {}),
+        ...(changes === 0
+          ? { alteracoes: 0, aviso: `${owner.name} concluiu sem nenhuma alteração feita com sucesso. Se a tarefa pedia mudanças, nada mudou: não diga ao usuário que foi feito.` }
+          : changes !== null
+            ? { alteracoes: changes }
+            : {}),
+      });
+      const next = [...dynamic.values()].find((spec) => spec.queued && spec.parentId === parentId);
+      if (next) {
+        const { queued: _, ...started } = next;
+        dynamic.set(next.id, started);
+        return { type: 'handoff', handoff: { targetAgentId: next.id, fromAgentId: owner.id, reason: next.objective, quiet: true }, closeQueue: true };
+      }
       return { type: 'handoff', handoff: { targetAgentId: parentId, fromAgentId: owner.id, reason: 'tarefa concluída', quiet: true }, closeQueue: true };
     }
     const remaining: Record<string, number> = {};
@@ -493,6 +520,28 @@ export async function* runPod<TCtx extends object = ServerContext>(
     };
     yield* settle(call, 'success', { plano_aprovado: true, passos: value.plan.steps.length });
     return { type: 'done' };
+  }
+
+  /**
+   * Alterações (não consultas) que deram certo desde que este especialista
+   * recebeu a tarefa. `null` quando ele só tem consultas: aí não há o que contar.
+   */
+  function changesSinceTask(owner: AgentConfig<TCtx>): number | null {
+    const actions = new Set((owner.tools ?? []).filter((t) => capabilityInfo(t).kind !== 'read').map((t) => t.name));
+    if (actions.size === 0) return null;
+    let count = 0;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]!;
+      if (message.role !== 'tool') continue;
+      for (const part of message.content) {
+        if (part.type !== 'tool-result') continue;
+        // Começo da tarefa: a criação dele (ou o fim da tarefa anterior da fila).
+        if (TASK_BOUNDARIES.has(part.toolName)) return count;
+        const status = (part.providerOptions?.dolfinhos as { status?: string } | undefined)?.status;
+        if (actions.has(part.toolName) && status === 'success') count++;
+      }
+    }
+    return count;
   }
 
   function* settle(
@@ -688,13 +737,14 @@ export async function* runPod<TCtx extends object = ServerContext>(
       });
     }
 
+    const window = historyWindow(messages, pod.maxHistoryMessages, pod.keepMainRequest);
     const model = await resolveValue(current.model, promptArgs);
     const modelId = typeof model === 'string' ? model : `${model.provider}:${model.modelId}`;
     const stream = streamText({
       ...(current.settings ? await resolveValue(current.settings, promptArgs) : {}),
       model,
-      instructions: await buildSystemPrompt(current, contextData),
-      messages: withoutHandoffs(recentWindow(messages, pod.maxHistoryMessages)),
+      instructions: await buildSystemPrompt(current, contextData, window.cut),
+      messages: withoutHandoffs(window.messages),
       ...(Object.keys(tools).length > 0 ? { tools } : {}),
       stopWhen: stepCountIs(1),
       ...(abortSignal ? { abortSignal } : {}),
@@ -746,7 +796,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
     return calls;
   }
 
-  async function buildSystemPrompt(current: AgentConfig<TCtx>, contextData: unknown) {
+  async function buildSystemPrompt(current: AgentConfig<TCtx>, contextData: unknown, cut: number) {
     const sections: string[] = [];
     const shared = await resolvePrompt(pod.instructions, promptArgs);
     if (shared) sections.push(shared);
@@ -770,6 +820,14 @@ export async function* runPod<TCtx extends object = ServerContext>(
       });
       sections.push(
         `## Transferências\nQuando o pedido for de outro especialista, chame a ferramenta de transferência em vez de responder:\n${lines.join('\n')}`,
+      );
+    }
+
+    if (cut > 0) {
+      sections.push(
+        `## Histórico cortado\nAs ${cut} mensagens mais antigas desta conversa ficaram de fora por limite de tamanho` +
+          (pod.keepMainRequest ? ' (a mensagem mais longa do usuário entre elas foi mantida no começo)' : '') +
+          '. Se faltar algum dado delas, diga o que falta e peça ao usuário; não suponha.',
       );
     }
 
@@ -809,6 +867,35 @@ function limitSize(value: JSONValue): JSONValue {
   const text = JSON.stringify(value);
   if (text.length <= MAX_TOOL_OUTPUT) return value;
   return { truncated: true, preview: text.slice(0, MAX_TOOL_OUTPUT) };
+}
+
+/** Resultados que marcam o começo da tarefa de um especialista. */
+const TASK_BOUNDARIES = new Set(['delegar_tarefa', 'acionar_operador', 'concluir_tarefa']);
+
+/** Tamanho máximo da mensagem do usuário mantida fora da janela. */
+const MAX_KEPT_REQUEST = 20_000;
+
+/**
+ * O que vai para o modelo: a janela recente e, se ela cortou mensagens, a
+ * mais longa do usuário entre as cortadas (em geral o pedido com o conteúdo,
+ * antes de respostas curtas como "sim"). Mensagens curtas não são mantidas.
+ */
+export function historyWindow(messages: ModelMessage[], max: number, keepMainRequest = true): { messages: ModelMessage[]; cut: number } {
+  const recent = recentWindow(messages, max);
+  const cut = messages.length - recent.length;
+  if (cut === 0 || !keepMainRequest) return { messages: recent, cut };
+  let main = '';
+  for (const message of messages.slice(0, cut)) {
+    if (message.role !== 'user') continue;
+    const text = typeof message.content === 'string' ? message.content : message.content.map((p) => (p.type === 'text' ? p.text : '')).join('\n');
+    if (text.length > main.length) main = text;
+  }
+  if (main.trim().length < 200) return { messages: recent, cut };
+  const body = main.length > MAX_KEPT_REQUEST ? `${main.slice(0, MAX_KEPT_REQUEST)}…` : main;
+  return {
+    messages: [{ role: 'user', content: `[Mensagem anterior desta conversa, mantida porque o histórico foi cortado]\n${body}` }, ...recent],
+    cut,
+  };
 }
 
 /**
