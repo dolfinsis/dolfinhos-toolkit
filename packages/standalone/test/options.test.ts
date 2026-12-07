@@ -92,3 +92,17 @@ describe('opções do módulo', () => {
     expect(warn.mock.calls.map((c) => c[0]).join(' ')).toMatch(/nenhuma ação[\s\S]*APP_SERVICE_TOKEN/);
   });
 });
+
+describe('postgresStores', () => {
+  it('serve no defineDolfinhos e cria o barramento só com pg.Pool', async () => {
+    const { postgresStores } = await import('@dolfinhos/db-postgres');
+    const { defineDolfinhos } = await import('@dolfinhos/nestjs');
+    const query = vi.fn(async () => ({ rows: [], rowCount: 0 }));
+    const stores: import('@dolfinhos/nestjs').DolfinhosStores = postgresStores({ query });
+    expect(stores.bus).toBeUndefined();
+    expect(postgresStores({ query, connect: async () => ({}) }).bus).toBeDefined();
+    const options = defineDolfinhos({ context: () => null, model: 'x' as never, stores });
+    expect(options.memory).toBe(stores.memory);
+    expect(options.operators).toBe(stores.operators);
+  });
+});
