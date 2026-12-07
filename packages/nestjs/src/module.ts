@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ModelConfigError, OperatorConflictError, TaskConflictError, type TaskStore, type EventBus, type TelemetryTracer, type ReportStore, type CatalogDiff, type CatalogStore, type ScheduledReport, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
@@ -24,7 +25,9 @@ import {
   Get,
   Inject,
   Injectable,
+  type MiddlewareConsumer,
   Module,
+  type NestModule,
   Param,
   type DynamicModule,
   type OnApplicationBootstrap,
@@ -33,6 +36,7 @@ import {
   Put,
   Query,
   Req,
+  RequestMethod,
   Res,
   UseGuards,
 } from '@nestjs/common';
@@ -42,6 +46,7 @@ import { buildCapabilities, createApiCaller, type ApiCaller, type CapabilityOver
 import { AiIgnore } from './decorators.js';
 import { describeCapabilities } from './describe.js';
 import { discoverRoutes, type RouteInfo } from './discovery.js';
+import { studioMiddleware, studioRoutes, type StudioOptions } from './studio/serve.js';
 import { z } from 'zod';
 
 export const DOLFINHOS_OPTIONS = Symbol('DOLFINHOS_OPTIONS');
@@ -185,6 +190,12 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
   globalPrefix?: string;
   /** Rota do Dolfinhos. Padrão: `dolfinhos`. `false` não registra rotas (uso só pelo serviço). */
   path?: string | false;
+  /**
+   * Página do Studio (conversa de teste e administração) em `/<path>/studio`.
+   * Padrão: ligada. Quem não administra só conversa; os dados passam pelo
+   * `context` e pelas permissões de sempre.
+   */
+  studio?: boolean | StudioOptions;
   /** Guards extras para as rotas do Dolfinhos, se a aplicação não tiver guard global. */
   guards?: Array<CanActivate | Function>;
   /** Arquivo gerado por `dolfinhos generate`. Padrão: `dolfinhos.capabilities.json` no diretório atual. */
@@ -1199,8 +1210,31 @@ const auditQuerySchema = z.object({
 });
 const actorId = (ctx: NestDolfinhosContext) => (ctx.actor as { id?: string } | undefined)?.id;
 
+/** Nome da aplicação no package.json de onde ela roda, para o título do Studio. */
+function packageName(): string | undefined {
+  try {
+    const name = (JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as { name?: unknown }).name;
+    return typeof name === 'string' && name ? name.replace(/^@[^/]+\//, '') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 @Module({})
-export class DolfinhosModule {
+export class DolfinhosModule implements NestModule {
+  constructor(@Inject(DOLFINHOS_OPTIONS) private readonly options: DolfinhosModuleOptions) {}
+
+  configure(consumer: MiddlewareConsumer) {
+    const { path, studio } = this.options;
+    if (path === false || studio === false) return;
+    const own = typeof studio === 'object' ? studio : {};
+    const modulePath = path ?? 'dolfinhos';
+    const studioPath = own.path ?? `${modulePath}/studio`;
+    consumer
+      .apply(studioMiddleware({ modulePath, studioPath, appName: own.appName ?? packageName() ?? 'a aplicação', appUrl: own.appUrl }))
+      .forRoutes(...studioRoutes(studioPath).map((p) => ({ path: p, method: RequestMethod.GET })));
+  }
+
   /** Registra o Dolfinhos na aplicação: descobre as rotas e expõe o serviço e as rotas do painel. */
   static forRoot<TCtx extends NestDolfinhosContext>(options: DolfinhosModuleOptions<TCtx>): DynamicModule {
     return {

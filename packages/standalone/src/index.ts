@@ -5,4 +5,4 @@ export type { StandaloneConfig } from './env.js';
 export { apiBaseUrl, standaloneOptions } from './options.js';
 export type { StandaloneDeps } from './options.js';
 export { createStandaloneApp, loadSpec, startStandalone } from './server.js';
-export { STUDIO_HEADERS, studioHtml } from './studio-page.js';
+export { STUDIO_HEADERS, studioHtml } from '@dolfinhos/nestjs';

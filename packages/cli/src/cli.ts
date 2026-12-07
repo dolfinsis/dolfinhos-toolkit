@@ -5,13 +5,22 @@ import { parseArgs } from 'node:util';
 import { nextRoutes, openApiFromRoutes, type RouteOverride } from '@dolfinhos/connectors';
 import { caseFileName, recordEval, runEvals, type EvalCaseFile } from './eval.js';
 import { checkCatalog, generate } from './generate.js';
-import { NEST_CONFIG_TEMPLATE } from './templates.js';
+import { doctor } from './doctor.js';
+import { init } from './init.js';
 
 const HELP = `Dolfinhos: camada de IA para a sua aplicação.
 
 Uso:
-  dolfinhos init [--out src/dolfinhos.config.ts]
-      Cria o arquivo de configuração (NestJS) para você ajustar.
+  dolfinhos init [pasta] [--provider deepseek|anthropic|openai] [--yes] [--skip-install]
+      Instala e configura o Dolfinhos numa aplicação NestJS: pergunta o
+      modelo e a chave, instala os pacotes com o gerenciador do projeto,
+      cria src/dolfinhos.config.ts, registra o módulo no AppModule e guarda
+      a chave no .env. Depois, o Studio fica em /dolfinhos/studio.
+
+  dolfinhos doctor [--url http://localhost:3000/dolfinhos] --token <token de admin> [--cookie "..."] [--skip-model]
+      Com a aplicação no ar, confere o Studio, o login, as ações descobertas
+      e uma resposta curta do modelo. Para cada problema, diz o que mudar.
+      O token também pode vir de DOLFINHOS_TOKEN.
 
   dolfinhos generate --url http://localhost:3000/dolfinhos --token <token de admin> [--out dolfinhos.capabilities.json] [--all]
       Pergunta à aplicação rodando quais ações ela tem e escreve títulos e
@@ -60,6 +69,11 @@ async function main(argv: string[]) {
       server: { type: 'string' },
       routes: { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
+      yes: { type: 'boolean', short: 'y', default: false },
+      provider: { type: 'string' },
+      'skip-install': { type: 'boolean', default: false },
+      cookie: { type: 'string' },
+      'skip-model': { type: 'boolean', default: false },
     },
   });
 
@@ -69,22 +83,22 @@ async function main(argv: string[]) {
   }
 
   if (command === 'init') {
-    const out = resolve(values.out ?? 'src/dolfinhos.config.ts');
-    if (existsSync(out)) {
-      console.error(`Já existe ${out}. Nada foi alterado.`);
-      return 1;
-    }
-    await mkdir(dirname(out), { recursive: true });
-    await writeFile(out, NEST_CONFIG_TEMPLATE);
-    console.log(`Criado ${out}.
+    return init({
+      dir: resolve(positionals[0] ?? '.'),
+      yes: values.yes,
+      install: !values['skip-install'],
+      version: await ownVersion(),
+      ...(values.provider ? { provider: values.provider } : {}),
+    });
+  }
 
-Próximos passos:
-  1. Instale: npm i @dolfinhos/core @dolfinhos/server @dolfinhos/nestjs @dolfinhos/db-postgres ai zod
-     e o provedor do modelo (ex.: @ai-sdk/openai, @ai-sdk/deepseek).
-  2. Ajuste o arquivo (como ler o usuário da requisição, modelo, políticas).
-  3. No AppModule: imports: [DolfinhosModule.forRoot(dolfinhosConfig)].
-  4. Suba a aplicação e rode: dolfinhos generate --url http://localhost:3000/dolfinhos --token <token de admin>`);
-    return 0;
+  if (command === 'doctor') {
+    return doctor({
+      url: values.url ?? 'http://localhost:3000/dolfinhos',
+      ...((values.token ?? process.env.DOLFINHOS_TOKEN) ? { token: (values.token ?? process.env.DOLFINHOS_TOKEN)! } : {}),
+      ...(values.cookie ? { cookie: values.cookie } : {}),
+      skipModel: values['skip-model'],
+    });
   }
 
   if (command === 'generate') {
@@ -192,6 +206,12 @@ Próximos passos:
 }
 
 /** Arquivos .json das pastas e arquivos informados, em ordem. */
+/** Versão deste pacote: o init instala os outros na mesma linha. */
+async function ownVersion() {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+  return pkg.version;
+}
+
 async function caseFiles(paths: string[]) {
   const files: string[] = [];
   for (const p of paths.map((x) => resolve(x))) {

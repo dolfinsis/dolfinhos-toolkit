@@ -9,3 +9,8 @@ export type { HttpMethod, RouteInfo } from './discovery.js';
 export { describeCapabilities } from './describe.js';
 export { catalogSummary, loadCapabilitiesFile } from './module.js';
 export { pathParams, safeName } from './capabilities.js';
+export { STUDIO_HEADERS, studioHtml } from './studio/page.js';
+export type { StudioPageOptions } from './studio/page.js';
+export type { StudioOptions } from './studio/serve.js';
+export { defineDolfinhos, inMemoryStores } from './define.js';
+export type { DefineDolfinhosOptions, DolfinhosStores } from './define.js';

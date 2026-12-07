@@ -1,0 +1,200 @@
+/* Moldura da página do Studio (servida pelo módulo do NestJS e pelo servidor separado). */
+html,
+body {
+  margin: 0;
+  background: #ffffff;
+}
+
+.page {
+  --dlf-font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  min-height: 100vh;
+}
+
+.page-header {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.875rem clamp(1rem, 4vw, 2rem);
+  border-bottom: 1px solid var(--dlf-border);
+}
+
+.page-main {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 1.25rem clamp(1rem, 4vw, 2rem) 3rem;
+}
+
+.page-message {
+  max-width: 32rem;
+  margin: 12vh auto 0;
+}
+
+.page-message h1 {
+  font-size: 1.25rem;
+  margin: 0 0 0.5rem;
+}
+
+.page-message p {
+  margin: 0 0 1.25rem;
+  color: var(--dlf-muted);
+}
+
+.page a.dlf-button {
+  text-decoration: none;
+}
+
+.page-nav {
+  display: flex;
+  gap: 0.25rem;
+  margin-left: auto;
+}
+
+.page-nav-link {
+  font: inherit;
+  padding: 0.375rem 0.75rem;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dlf-muted);
+  cursor: pointer;
+}
+
+.page-nav-link:hover {
+  color: var(--dlf-fg);
+}
+
+.page-nav-link[aria-current='page'] {
+  color: var(--dlf-fg);
+  background: var(--dlf-surface);
+  font-weight: 600;
+}
+
+.page-nav-link:focus-visible {
+  outline: 2px solid var(--dlf-focus);
+  outline-offset: 2px;
+}
+
+/* Conversa de teste */
+.chat {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  max-width: 48rem;
+  margin: 0 auto;
+}
+
+.chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.chat-head p {
+  margin: 0;
+}
+
+.chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-height: 40vh;
+}
+
+.chat-msg {
+  margin: 0;
+  max-width: 85%;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-msg--user {
+  align-self: flex-end;
+  padding: 0.5rem 0.875rem;
+  border-radius: 12px 12px 2px 12px;
+  background: var(--dlf-primary);
+  color: var(--dlf-primary-fg);
+}
+
+.chat-msg--assistant {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.chat-agent {
+  font-size: 0.8125rem;
+  color: var(--dlf-muted);
+}
+
+.chat-text {
+  margin: 0;
+}
+
+.chat-tools {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.875rem;
+}
+
+.chat-tool {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.chat-tool--failed > span:first-child {
+  color: var(--dlf-danger);
+}
+
+.chat-tool-error {
+  color: var(--dlf-danger);
+  font-size: 0.8125rem;
+}
+
+.chat-thinking {
+  margin: 0;
+}
+
+.chat-approval {
+  padding: 0.875rem 1rem;
+  border: 1px solid var(--dlf-border);
+  border-left: 3px solid var(--dlf-primary);
+  border-radius: 8px;
+}
+
+.chat-approval-title {
+  margin: 0 0 0.375rem;
+  font-weight: 600;
+}
+
+.chat-approval-summary {
+  margin: 0 0 0.75rem;
+  white-space: pre-wrap;
+}
+
+.chat-args {
+  margin: 0 0 0.75rem;
+  font-size: 0.8125rem;
+  overflow-x: auto;
+}
+
+.chat-form {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-end;
+  padding: 0.75rem 0 1rem;
+  background: var(--dlf-bg, #fff);
+}
+
+.chat-form .dlf-textarea {
+  flex: 1;
+  resize: vertical;
+}

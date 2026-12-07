@@ -276,6 +276,12 @@ importers:
         specifier: workspace:^
         version: link:../server
     devDependencies:
+      '@dolfinhos/react':
+        specifier: workspace:^
+        version: link:../react
+      '@dolfinhos/studio':
+        specifier: workspace:^
+        version: link:../studio
       '@nestjs/common':
         specifier: ^12.6.3
         version: 12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2)
@@ -288,9 +294,18 @@ importers:
       '@nestjs/testing':
         specifier: ^12.6.3
         version: 12.6.3(@nestjs/common@12.6.3(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.6.3)(@nestjs/platform-express@12.6.3)
+      '@types/react':
+        specifier: ^19.3.3
+        version: 19.3.3
       ai:
         specifier: ^7.0.0
         version: 7.0.185(zod@4.6.7)
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.3.1
+        version: 19.3.1(react@19.3.1)
       reflect-metadata:
         specifier: ^0.2.2
         version: 0.2.2
@@ -411,21 +426,9 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
-      '@dolfinhos/studio':
-        specifier: workspace:^
-        version: link:../studio
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
-      '@types/react':
-        specifier: ^19.3.3
-        version: 19.3.3
-      react:
-        specifier: ^19.3.1
-        version: 19.3.1
-      react-dom:
-        specifier: ^19.3.1
-        version: 19.3.1(react@19.3.1)
 
   packages/studio:
     devDependencies:

@@ -166,3 +166,4 @@ function fromRow(row: Record<string, any>): SessionState {
 function assertIdentifier(table: string) {
   if (!IDENTIFIER.test(table)) throw new Error(`Nome de tabela inválido: "${table}".`);
 }
+export { postgresStores } from './stores.js';
