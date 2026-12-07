@@ -1,6 +1,6 @@
 {
   "name": "@dolfinhos/connectors",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Conectores do Dolfinhos: internet com proteção SSRF, APIs OpenAPI, servidores MCP, WhatsApp (API oficial e Evolution API) e e-mail.",
   "license": "MIT",
   "keywords": [
