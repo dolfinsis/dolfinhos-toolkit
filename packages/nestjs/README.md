@@ -3,7 +3,7 @@
 Coloca o Dolfinhos numa aplicação NestJS. O módulo lê as rotas autenticadas e transforma cada uma numa ação que a IA pode usar, chamada como o próprio usuário (com as mesmas permissões). Expõe `/dolfinhos` para o painel, `/dolfinhos/mcp` como servidor MCP (Streamable HTTP, opcional com `mcp: true` ou opções — funciona com ou sem `pod`) e as rotas de administração (regras, aprovações, conhecimento, memória, custos, auditoria).
 
 ```bash
-npx @dolfinhos/cli@latest init   # instala, configura e registra o módulo
+npx dolfinhos@latest init   # instala, configura e registra o módulo
 ```
 
 A configuração usa `defineDolfinhos({ context, model, adminRoles })`, que monta o assistente, as regras padrão e os armazenamentos (em memória, ou `postgresStores(pool)` de `@dolfinhos/db-postgres`). O Studio fica em `/dolfinhos/studio`.
