@@ -1,12 +1,11 @@
 import 'reflect-metadata';
-import { Controller, Get, Module, Res, type INestApplication } from '@nestjs/common';
+import { Controller, Get, Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AiIgnore, DolfinhosModule, type DolfinhosModuleOptions } from '@dolfinhos/nestjs';
 import pg from 'pg';
 import { readConfig, type StandaloneConfig } from './env.js';
 import { standaloneOptions } from './options.js';
-import { STUDIO_ASSETS, STUDIO_HEADERS, studioBuilt, studioHtml } from './studio-page.js';
 
 @AiIgnore()
 @Controller()
@@ -45,20 +44,12 @@ export async function loadSpec(config: StandaloneConfig, doFetch: typeof fetch =
  * com armazenamentos em memória.
  */
 export async function createStandaloneApp(config: StandaloneConfig, spec: Record<string, any>, options: DolfinhosModuleOptions<any>): Promise<NestExpressApplication> {
-  const studio = config.studio.enabled && studioBuilt();
-  if (config.studio.enabled && !studio) console.warn('[dolfinhos] A página do Studio não foi construída (dist/web): rode o build do pacote.');
-  const html = studioHtml({ appName: config.app.description ?? spec.info?.title ?? 'a aplicação', appUrl: config.studio.appUrl });
+  // A página do Studio vem do módulo, em /studio (não em /dolfinhos/studio, para os links que já existem).
+  const studio = config.studio.enabled
+    ? { path: 'studio', appName: config.app.description ?? spec.info?.title ?? 'a aplicação', ...(config.studio.appUrl ? { appUrl: config.studio.appUrl } : {}) }
+    : false;
 
-  @AiIgnore()
-  @Controller()
-  class StudioController {
-    @Get('studio')
-    page(@Res() res: { set(h: Record<string, string>): { type(t: string): { send(b: string): void } } }) {
-      res.set(STUDIO_HEADERS).type('html').send(html);
-    }
-  }
-
-  @Module({ imports: [DolfinhosModule.forRoot(options)], controllers: studio ? [HealthController, StudioController] : [HealthController] })
+  @Module({ imports: [DolfinhosModule.forRoot({ ...options, studio })], controllers: [HealthController] })
   class StandaloneModule {}
 
   const app = await NestFactory.create<NestExpressApplication>(StandaloneModule, {
@@ -70,7 +61,6 @@ export async function createStandaloneApp(config: StandaloneConfig, spec: Record
   // Casos de avaliação e bases de conhecimento passam dos 100 KB padrão.
   app.useBodyParser('json', { limit: '2mb' });
   app.disable('x-powered-by');
-  if (studio) app.useStaticAssets(STUDIO_ASSETS, { prefix: '/studio/assets/', index: false, setHeaders: (res) => res.setHeader('x-content-type-options', 'nosniff') });
   return app;
 }
 

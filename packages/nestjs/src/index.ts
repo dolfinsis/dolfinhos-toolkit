@@ -9,3 +9,5 @@ export type { HttpMethod, RouteInfo } from './discovery.js';
 export { describeCapabilities } from './describe.js';
 export { catalogSummary, loadCapabilitiesFile } from './module.js';
 export { pathParams, safeName } from './capabilities.js';
+export { STUDIO_HEADERS, studioHtml } from './studio/page.js';
+export type { StudioPageOptions } from './studio/page.js';

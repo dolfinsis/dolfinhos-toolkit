@@ -223,6 +223,23 @@ describe('painel e API', () => {
   });
 });
 
+describe('Studio', () => {
+  it('a página passa pelo guard global sem login e aponta para as rotas do módulo', async () => {
+    const page = await fetch(`${base}/dolfinhos/studio`);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    const html = await page.text();
+    expect(html).toContain('data-endpoint="/dolfinhos"');
+    expect(html).toContain('src="/dolfinhos/studio/assets/studio.js"');
+    const js = await fetch(`${base}/dolfinhos/studio/assets/studio.js`);
+    expect(js.status).toBe(200);
+    expect(js.headers.get('content-type')).toContain('javascript');
+    expect((await fetch(`${base}/dolfinhos/studio/assets/outro.js`)).status).toBe(404); // só os dois arquivos da página
+    // Os dados continuam exigindo login.
+    expect((await fetch(`${base}/dolfinhos/settings`)).status).toBe(401);
+  });
+});
+
 describe('administração', () => {
   it('caixa de aprovações: o bot pede, quem administra decide, e a ação roda como o bot', async () => {
     const service = app.get(DolfinhosService);

@@ -3,9 +3,9 @@ import '@dolfinhos/studio/styles.css';
 import './page.css';
 import { StrictMode, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Chat } from './Chat.js';
 
 const KEY = 'dolfinhos.token';
-const ENDPOINT = '/dolfinhos';
 
 /**
  * O token chega depois do `#` (o navegador não manda essa parte ao servidor
@@ -20,11 +20,14 @@ function takeToken(): string | null {
   return sessionStorage.getItem(KEY);
 }
 
-type State = 'loading' | 'ready' | 'expired' | 'forbidden' | 'offline';
+/** `member`: entrou, mas não administra (só conversa). */
+type State = 'loading' | 'admin' | 'member' | 'expired' | 'offline';
+type View = 'chat' | 'admin';
 
-function Page({ appName, appUrl }: { appName: string; appUrl: string | null }) {
+function Page({ appName, appUrl, endpoint }: { appName: string; appUrl: string | null; endpoint: string }) {
   const [token] = useState(takeToken);
   const [state, setState] = useState<State>('loading');
+  const [view, setView] = useState<View>(() => (location.hash === '#admin' ? 'admin' : 'chat'));
   const headers = useCallback((): Record<string, string> => (token ? { authorization: `Bearer ${token}` } : {}), [token]);
 
   // Qualquer 401 no meio do uso (token venceu) leva para a tela de sessão vencida.
@@ -41,11 +44,17 @@ function Page({ appName, appUrl }: { appName: string; appUrl: string | null }) {
   );
 
   useEffect(() => {
-    // Só quem administra vê o Studio: as regras da empresa são o teste mais simples.
-    guarded(`${ENDPOINT}/settings`, { headers: headers() })
-      .then((res) => setState((s) => (s === 'expired' ? s : res.ok ? 'ready' : res.status === 403 ? 'forbidden' : res.status === 401 ? 'expired' : 'offline')))
+    // Só quem administra vê a administração: as regras da empresa são o teste mais simples.
+    guarded(`${endpoint}/settings`, { headers: headers() })
+      .then((res) => setState((s) => (s === 'expired' ? s : res.ok ? 'admin' : res.status === 403 ? 'member' : res.status === 401 ? 'expired' : 'offline')))
       .catch(() => setState('offline'));
-  }, [guarded, headers]);
+  }, [guarded, headers, endpoint]);
+
+  const choose = (next: View) => {
+    setView(next);
+    history.replaceState(null, '', location.pathname + location.search + (next === 'admin' ? '#admin' : ''));
+  };
+  const signedIn = state === 'admin' || state === 'member';
 
   const back = appUrl ? (
     <a className="dlf-button dlf-button--primary" href={appUrl}>
@@ -57,7 +66,17 @@ function Page({ appName, appUrl }: { appName: string; appUrl: string | null }) {
     <div className="dlf page">
       <header className="page-header">
         <strong>{appName}</strong>
-        <span className="dlf-muted">Administração da IA</span>
+        <span className="dlf-muted">Assistente de IA</span>
+        {state === 'admin' && (
+          <nav className="page-nav" aria-label="Áreas">
+            <button type="button" className="page-nav-link" aria-current={view === 'chat' ? 'page' : undefined} onClick={() => choose('chat')}>
+              Conversar
+            </button>
+            <button type="button" className="page-nav-link" aria-current={view === 'admin' ? 'page' : undefined} onClick={() => choose('admin')}>
+              Administração
+            </button>
+          </nav>
+        )}
       </header>
       <main className="page-main">
         {state === 'loading' && <p className="dlf-muted" role="status">Carregando…</p>}
@@ -65,13 +84,6 @@ function Page({ appName, appUrl }: { appName: string; appUrl: string | null }) {
           <section className="page-message">
             <h1>Entre pela aplicação</h1>
             <p>{token ? 'Sua sessão venceu.' : 'Não encontramos o seu login.'} Abra esta tela pelo menu de {appName} para entrar de novo.</p>
-            {back}
-          </section>
-        )}
-        {state === 'forbidden' && (
-          <section className="page-message">
-            <h1>Sem permissão</h1>
-            <p>Esta tela é para quem administra a IA em {appName}. Peça acesso a um administrador.</p>
             {back}
           </section>
         )}
@@ -84,8 +96,9 @@ function Page({ appName, appUrl }: { appName: string; appUrl: string | null }) {
             </button>
           </section>
         )}
-        {state === 'ready' && (
-          <StudioProvider endpoint={ENDPOINT} headers={headers} fetch={guarded}>
+        {signedIn && (view === 'chat' || state === 'member') && <Chat endpoint={endpoint} headers={headers} fetch={guarded} />}
+        {state === 'admin' && view === 'admin' && (
+          <StudioProvider endpoint={endpoint} headers={headers} fetch={guarded}>
             <DolfinhosStudio />
           </StudioProvider>
         )}
@@ -105,6 +118,6 @@ window.addEventListener('hashchange', () => {
 const root = document.getElementById('root')!;
 createRoot(root).render(
   <StrictMode>
-    <Page appName={root.dataset.appName || 'a aplicação'} appUrl={root.dataset.appUrl || null} />
+    <Page appName={root.dataset.appName || 'a aplicação'} appUrl={root.dataset.appUrl || null} endpoint={root.dataset.endpoint || '/dolfinhos'} />
   </StrictMode>,
 );
