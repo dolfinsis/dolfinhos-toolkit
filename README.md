@@ -8,37 +8,66 @@ A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a
 | --- | --- |
 | `@dolfinhos/core` | Agentes, handoffs, loop de execução, capacidades, motor de políticas, aprovação humana, auditoria |
 | `@dolfinhos/server` | `createDolfinhos()` e `createMcpServer()`: cliente do painel (SSE), bots, automações e servidor MCP (Streamable HTTP) |
-| `@dolfinhos/nestjs` | Descobre as rotas da aplicação NestJS e as transforma em capacidades; `DolfinhosService` e endpoint `/dolfinhos/mcp` |
+| `@dolfinhos/nestjs` | Descobre as rotas da aplicação NestJS e as transforma em capacidades; `defineDolfinhos`, `DolfinhosService`, Studio em `/dolfinhos/studio` e endpoint `/dolfinhos/mcp` |
 | `@dolfinhos/react` | `DolfinhosProvider` e `useDolfinhos()`, sem componentes visuais |
 | `@dolfinhos/studio` | Telas de administração prontas: aprovações, operadores, regras, automações, conhecimento, memória, custos, auditoria |
 | `@dolfinhos/connectors` | Conectores: internet com proteção SSRF, APIs com OpenAPI, descoberta de rotas de Express, Fastify e Next.js, servidores MCP externos, WhatsApp (API oficial e Evolution API) e e-mail (SMTP e IMAP) e OAuth2 por empresa |
 | `@dolfinhos/avatar` | Rosto dos operadores em SVG: forma arredondada em contorno, só com olhos, com expressões que seguem o que o agente está fazendo |
 | `@dolfinhos/providers` | DeepSeek, Claude e ChatGPT prontos: modelo com a chave da empresa, teste de chave e lista de modelos |
 | `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento, memória, memória de processos (`pgvector` opcional) e fila de trabalhos em Postgres |
-| `@dolfinhos/cli` | `dolfinhos init`, `dolfinhos generate` e `dolfinhos eval` |
+| `@dolfinhos/cli` | `dolfinhos init` (instala e configura em um comando), `dolfinhos doctor`, `dolfinhos generate` e `dolfinhos eval` |
 | `@dolfinhos/standalone` | O Dolfinhos como servidor separado (imagem Docker), para Java, .NET, Go ou Python: as ações vêm do OpenAPI da aplicação |
 
 Publicado no npm em `@dolfinhos/*`.
 
 ## Começo rápido (NestJS)
 
+Na pasta da aplicação:
+
 ```bash
-npx dolfinhos init
+npx @dolfinhos/cli@latest init
 ```
 
-O comando cria `src/dolfinhos.config.ts`. Nele você diz como ler o usuário da requisição, quais agentes existem e o que a IA pode fazer. Depois registre o módulo:
+O comando detecta o projeto e o gerenciador de pacotes, pergunta o provedor (DeepSeek, Claude ou ChatGPT) e a chave, instala os pacotes, cria `src/dolfinhos.config.ts`, registra o `DolfinhosModule` no `AppModule`, grava a chave no `.env` e confere se o `.env` está no `.gitignore`. Use `--yes` para aceitar os padrões sem perguntas. Suba a aplicação e abra o Studio:
+
+```
+http://localhost:3000/dolfinhos/studio
+```
+
+Lá dá para conversar com o assistente, aprovar ações e administrar regras, operadores e auditoria. Quem tem um dos papéis de `adminRoles` (padrão `ADMIN`) vê a administração; os demais, só a conversa. Se o login da aplicação é por token, passe-o no endereço: `.../dolfinhos/studio#token=<token>`. Para conferir tudo de uma vez (Studio, login, ações descobertas e resposta do modelo), com a aplicação no ar:
+
+```bash
+npx @dolfinhos/cli doctor --url http://localhost:3000/dolfinhos --token <token de um admin>
+```
+
+Cada problema vem com o que mudar. Com `app.setGlobalPrefix('api')`, os endereços ficam em `/api/dolfinhos`.
+
+A configuração gerada usa `defineDolfinhos`, que monta o essencial a partir de duas coisas: quem é o usuário (`context`, lendo o `req.user` que o seu guard preenche) e qual modelo usar:
 
 ```ts
-@Module({
-  imports: [DolfinhosModule.forRoot(dolfinhosConfig) /* , os módulos da aplicação */],
-})
-export class AppModule {}
+export const dolfinhosConfig = defineDolfinhos({
+  appName: 'crm',
+  context: (req) => (req.user ? { actor: { type: 'user', id: String(req.user.id), roles: req.user.roles }, userId: req.user.id } : null),
+  adminRoles: ['ADMIN'],
+  model: deepseekProvider().model(process.env.DEEPSEEK_API_KEY ?? '', 'deepseek-chat'),
+});
 ```
+
+Ele monta o assistente (orquestrador com operadores, base de conhecimento, memória e quadro de tarefas), as regras padrão e o Studio. Qualquer opção do `DolfinhosModule.forRoot` pode ser passada por cima. Sem `stores`, tudo fica em memória e some ao reiniciar (o módulo avisa no log). Para guardar em Postgres:
+
+```ts
+import { postgresStores } from '@dolfinhos/db-postgres';
+import { Pool } from 'pg';
+
+stores: postgresStores(new Pool({ connectionString: process.env.DATABASE_URL })),
+```
+
+Se o projeto já tem `DATABASE_URL`, o `init` pergunta se deve usar o Postgres e já escreve isso.
 
 Ao subir, o módulo lê os controllers e transforma cada rota autenticada numa capacidade, usando os schemas Zod que a aplicação já declara em `@Body`, `@Param` e `@Query`. Rotas públicas, SSE e upload ficam de fora. Para nomes e descrições legíveis, com a aplicação rodando:
 
 ```bash
-npx dolfinhos generate --url http://localhost:3000/dolfinhos --token <token de um admin>
+npx @dolfinhos/cli generate --url http://localhost:3000/dolfinhos --token <token de um admin>
 ```
 
 O resultado vai para `dolfinhos.capabilities.json`, para o time revisar e versionar. Rodar de novo só descreve o que é novo; o que foi ajustado à mão fica.
@@ -74,7 +103,7 @@ app.get('/dolfinhos/openapi.json', (req, res) => {
 const rotas = fastifyRoutes(fastify);
 ```
 
-No Next.js (App Router), a descoberta lê os arquivos na hora do build: `npx dolfinhos openapi --next app --name CRM --server https://crm.suaempresa.com.br` escreve `dolfinhos-openapi.json` (ajustes por rota em `dolfinhos.routes.json`), que uma rota protegida por `isServiceRequest` entrega. O tipo de cada ação vem do verbo; `x-dolfinhos` na especificação (`kind`, `risk`, `ignore`) ajusta, e vale também para OpenAPI escrito à mão.
+No Next.js (App Router), a descoberta lê os arquivos na hora do build: `npx @dolfinhos/cli openapi --next app --name CRM --server https://crm.suaempresa.com.br` escreve `dolfinhos-openapi.json` (ajustes por rota em `dolfinhos.routes.json`), que uma rota protegida por `isServiceRequest` entrega. O tipo de cada ação vem do verbo; `x-dolfinhos` na especificação (`kind`, `risk`, `ignore`) ajusta, e vale também para OpenAPI escrito à mão.
 
 ## Os conceitos
 
@@ -395,8 +424,8 @@ Trabalhos da própria aplicação usam a mesma fila: `jobs: { sincronizar_erp: a
 Uma conversa real vira teste de regressão. `eval record` grava o que a IA respondeu, o resultado de cada ação e o que aconteceu com cada uma (rodou, pediu aprovação, foi barrada). `eval run` repete os casos na aplicação de agora com as respostas gravadas: a IA não é chamada e nenhuma ação roda de verdade (só as da orquestração, como acionar um operador). O que muda é a aplicação: uma regra que passou a barrar, um parâmetro renomeado, uma ação que sumiu ou um operador sem permissão aparecem como diferença.
 
 ```bash
-npx dolfinhos eval record --url http://localhost:3000/dolfinhos --token <admin> --session <id> --name "cancelar pedido pago"
-npx dolfinhos eval run --url http://localhost:3000/dolfinhos --token <admin>   # lê evals/*.json; sai com 1 se algo mudou
+npx @dolfinhos/cli eval record --url http://localhost:3000/dolfinhos --token <admin> --session <id> --name "cancelar pedido pago"
+npx @dolfinhos/cli eval run --url http://localhost:3000/dolfinhos --token <admin>   # lê evals/*.json; sai com 1 se algo mudou
 ```
 
 As rotas são `POST /dolfinhos/evals/record` e `POST /dolfinhos/evals/run` (quem administra; a repetição usa as regras da empresa de quem chama). No servidor: `dolfinhos.evals.record({ sessionId, name, ctx })` e `dolfinhos.evals.run({ evalCase, ctx })`; no core, `recordEval` e `runEval` funcionam sem servidor, direto num teste. As saídas das ações ficam no arquivo (chaves são tiradas e textos longos cortados): revise antes de versionar, pode haver dados de clientes. Casos grandes podem passar do limite de corpo do Nest (100 KB por padrão); aumente com `app.useBodyParser('json', { limit: '2mb' })`.
@@ -587,6 +616,8 @@ Para conectar a partir do Claude Code, Gemini CLI, Cursor ou outro cliente MCP:
 ```
 
 ### Studio
+
+Numa aplicação NestJS, o Studio já vem servido pelo módulo em `/dolfinhos/studio` (conversa, aprovações e administração). Para trocar o caminho ou desligar: `studio: { path: 'ia' }` ou `studio: false`. Para embutir as telas no frontend da própria aplicação:
 
 ```tsx
 import { DolfinhosStudio, StudioProvider } from '@dolfinhos/studio';
