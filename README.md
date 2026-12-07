@@ -15,17 +15,18 @@ A ideia é a mesma do Prisma: um arquivo de configuração, um comando que lê a
 | `@dolfinhos/avatar` | Rosto dos operadores em SVG: forma arredondada em contorno, só com olhos, com expressões que seguem o que o agente está fazendo |
 | `@dolfinhos/providers` | DeepSeek, Claude e ChatGPT prontos: modelo com a chave da empresa, teste de chave e lista de modelos |
 | `@dolfinhos/db-postgres` | Sessões, regras, auditoria, uso, base de conhecimento, memória, memória de processos (`pgvector` opcional) e fila de trabalhos em Postgres |
+| `dolfinhos` | Atalho para a CLI: `npx dolfinhos init` |
 | `@dolfinhos/cli` | `dolfinhos init` (instala e configura em um comando), `dolfinhos doctor`, `dolfinhos generate` e `dolfinhos eval` |
 | `@dolfinhos/standalone` | O Dolfinhos como servidor separado (imagem Docker), para Java, .NET, Go ou Python: as ações vêm do OpenAPI da aplicação |
 
-Publicado no npm em `@dolfinhos/*`.
+Publicado no npm em `@dolfinhos/*`, mais o atalho `dolfinhos` para a CLI.
 
 ## Começo rápido (NestJS)
 
 Na pasta da aplicação:
 
 ```bash
-npx @dolfinhos/cli@latest init
+npx dolfinhos@latest init
 ```
 
 O comando detecta o projeto e o gerenciador de pacotes, pergunta o provedor (DeepSeek, Claude ou ChatGPT) e a chave, instala os pacotes, cria `src/dolfinhos.config.ts`, registra o `DolfinhosModule` no `AppModule`, grava a chave no `.env` e confere se o `.env` está no `.gitignore`. Use `--yes` para aceitar os padrões sem perguntas. Suba a aplicação e abra o Studio:
@@ -37,7 +38,7 @@ http://localhost:3000/dolfinhos/studio
 Lá dá para conversar com o assistente, aprovar ações e administrar regras, operadores e auditoria. Quem tem um dos papéis de `adminRoles` (padrão `ADMIN`) vê a administração; os demais, só a conversa. Se o login da aplicação é por token, passe-o no endereço: `.../dolfinhos/studio#token=<token>`. Para conferir tudo de uma vez (Studio, login, ações descobertas e resposta do modelo), com a aplicação no ar:
 
 ```bash
-npx @dolfinhos/cli doctor --url http://localhost:3000/dolfinhos --token <token de um admin>
+npx dolfinhos doctor --url http://localhost:3000/dolfinhos --token <token de um admin>
 ```
 
 Cada problema vem com o que mudar. Com `app.setGlobalPrefix('api')`, os endereços ficam em `/api/dolfinhos`.
@@ -67,7 +68,7 @@ Se o projeto já tem `DATABASE_URL`, o `init` pergunta se deve usar o Postgres e
 Ao subir, o módulo lê os controllers e transforma cada rota autenticada numa capacidade, usando os schemas Zod que a aplicação já declara em `@Body`, `@Param` e `@Query`. Rotas públicas, SSE e upload ficam de fora. Para nomes e descrições legíveis, com a aplicação rodando:
 
 ```bash
-npx @dolfinhos/cli generate --url http://localhost:3000/dolfinhos --token <token de um admin>
+npx dolfinhos generate --url http://localhost:3000/dolfinhos --token <token de um admin>
 ```
 
 O resultado vai para `dolfinhos.capabilities.json`, para o time revisar e versionar. Rodar de novo só descreve o que é novo; o que foi ajustado à mão fica.
@@ -86,7 +87,7 @@ A administração da IA vem pronta em `/studio`: basta um link no menu da aplica
 
 ## Começo rápido (Express, Fastify, Next.js)
 
-Sem NestJS, a aplicação descreve as próprias rotas em OpenAPI e o servidor separado faz o resto (o mesmo da seção acima, com `APP_OPENAPI_URL` apontando para a rota abaixo). Cada ação chama a aplicação com o login da própria pessoa. Login, cadastro, webhooks, health e o próprio Dolfinhos ficam de fora (`DEFAULT_EXCLUDE`); caminhos com curinga também, com aviso.
+O `npx dolfinhos init` ainda é só para NestJS; nesses projetos ele explica este caminho e sai sem mudar nada. Sem NestJS, a aplicação descreve as próprias rotas em OpenAPI e o servidor separado faz o resto (o mesmo da seção acima, com `APP_OPENAPI_URL` apontando para a rota abaixo). Cada ação chama a aplicação com o login da própria pessoa. Login, cadastro, webhooks, health e o próprio Dolfinhos ficam de fora (`DEFAULT_EXCLUDE`); caminhos com curinga também, com aviso.
 
 ```ts
 import { expressRoutes, fastifyRoutes, isServiceRequest, openApiFromRoutes } from '@dolfinhos/connectors';
@@ -103,7 +104,7 @@ app.get('/dolfinhos/openapi.json', (req, res) => {
 const rotas = fastifyRoutes(fastify);
 ```
 
-No Next.js (App Router), a descoberta lê os arquivos na hora do build: `npx @dolfinhos/cli openapi --next app --name CRM --server https://crm.suaempresa.com.br` escreve `dolfinhos-openapi.json` (ajustes por rota em `dolfinhos.routes.json`), que uma rota protegida por `isServiceRequest` entrega. O tipo de cada ação vem do verbo; `x-dolfinhos` na especificação (`kind`, `risk`, `ignore`) ajusta, e vale também para OpenAPI escrito à mão.
+No Next.js (App Router), a descoberta lê os arquivos na hora do build: `npx dolfinhos openapi --next app --name CRM --server https://crm.suaempresa.com.br` escreve `dolfinhos-openapi.json` (ajustes por rota em `dolfinhos.routes.json`), que uma rota protegida por `isServiceRequest` entrega. O tipo de cada ação vem do verbo; `x-dolfinhos` na especificação (`kind`, `risk`, `ignore`) ajusta, e vale também para OpenAPI escrito à mão.
 
 ## Os conceitos
 
@@ -424,8 +425,8 @@ Trabalhos da própria aplicação usam a mesma fila: `jobs: { sincronizar_erp: a
 Uma conversa real vira teste de regressão. `eval record` grava o que a IA respondeu, o resultado de cada ação e o que aconteceu com cada uma (rodou, pediu aprovação, foi barrada). `eval run` repete os casos na aplicação de agora com as respostas gravadas: a IA não é chamada e nenhuma ação roda de verdade (só as da orquestração, como acionar um operador). O que muda é a aplicação: uma regra que passou a barrar, um parâmetro renomeado, uma ação que sumiu ou um operador sem permissão aparecem como diferença.
 
 ```bash
-npx @dolfinhos/cli eval record --url http://localhost:3000/dolfinhos --token <admin> --session <id> --name "cancelar pedido pago"
-npx @dolfinhos/cli eval run --url http://localhost:3000/dolfinhos --token <admin>   # lê evals/*.json; sai com 1 se algo mudou
+npx dolfinhos eval record --url http://localhost:3000/dolfinhos --token <admin> --session <id> --name "cancelar pedido pago"
+npx dolfinhos eval run --url http://localhost:3000/dolfinhos --token <admin>   # lê evals/*.json; sai com 1 se algo mudou
 ```
 
 As rotas são `POST /dolfinhos/evals/record` e `POST /dolfinhos/evals/run` (quem administra; a repetição usa as regras da empresa de quem chama). No servidor: `dolfinhos.evals.record({ sessionId, name, ctx })` e `dolfinhos.evals.run({ evalCase, ctx })`; no core, `recordEval` e `runEval` funcionam sem servidor, direto num teste. As saídas das ações ficam no arquivo (chaves são tiradas e textos longos cortados): revise antes de versionar, pode haver dados de clientes. Casos grandes podem passar do limite de corpo do Nest (100 KB por padrão); aumente com `app.useBodyParser('json', { limit: '2mb' })`.
@@ -720,7 +721,7 @@ pnpm release:check
 pnpm release
 ```
 
-O primeiro compila, testa e simula a publicação; o segundo publica de verdade.
+O primeiro compila, testa e simula a publicação; o segundo publica de verdade, incluindo o atalho `dolfinhos` (sem escopo), que depende de `@dolfinhos/cli` na mesma versão. Todos os pacotes sobem juntos de versão. Uma pasta fora do git no repositório trava a checagem do pnpm: confira o `git status` antes. Logo depois de publicar, o npm pode levar alguns minutos para mostrar a versão nova; até lá, o `init` falha na instalação sem alterar o projeto.
 
 ## Roadmap
 
@@ -734,6 +735,7 @@ O primeiro compila, testa e simula a publicação; o segundo publica de verdade.
 - **Fase H (feita):** agenda por empresa e operador, fila durável no Postgres com repetição e idempotência, worker, quadro de tarefas e missões entre operadores e pessoas, avisos ao vivo entre instâncias (`LISTEN/NOTIFY`) e limites por operador.
 - **Fase I (feita):** consultas de análise com tabelas e gráficos na conversa, painel de cada operador, OpenTelemetry, relatórios agendados e avaliações (`dolfinhos eval`).
 - **Fase J (feita):** servidor separado com OpenAPI para Java e outras linguagens (imagem Docker e `docker compose`), Studio em `/studio`, diferença de capacidades entre subidas, assistente de conectores e descoberta para Express, Fastify e Next.js. Detalhes em [docs/proposta-operadores-virtuais.md](docs/proposta-operadores-virtuais.md).
+- **Fase K (em andamento):** instalação em um comando. Feito para NestJS: `npx dolfinhos init` (instala, configura, registra o módulo e grava a chave), `dolfinhos doctor`, `defineDolfinhos`, `postgresStores` e o Studio servido pelo módulo em `/dolfinhos/studio`. Falta: o `init` para Express, Fastify e Next.js.
 
 ## Licença
 

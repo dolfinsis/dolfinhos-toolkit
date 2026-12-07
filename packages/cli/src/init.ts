@@ -405,7 +405,7 @@ export async function init(options: InitOptions): Promise<number> {
     say(`  1. Suba a aplicação (${project.pm === 'npm' ? 'npm run' : project.pm} start:dev).`);
     say(`  2. Abra ${endpoint}/studio logado na aplicação.`);
     say(`     Login por token (Bearer)? Abra ${endpoint}/studio#token=<seu token>.`);
-    say(`  3. Se algo não responder: npx @dolfinhos/cli doctor${custom ? ` --url ${endpoint}` : ''} --token <seu token>`);
+    say(`  3. Se algo não responder: npx dolfinhos doctor${custom ? ` --url ${endpoint}` : ''} --token <seu token>`);
     if (!postgres) say('Os dados ficam em memória até você configurar o Postgres (veja o comentário no dolfinhos.config.ts).');
     return 0;
   } finally {

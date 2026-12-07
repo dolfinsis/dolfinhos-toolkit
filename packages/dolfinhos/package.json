@@ -1,0 +1,34 @@
+{
+  "name": "dolfinhos",
+  "version": "0.6.0",
+  "description": "Atalho para a CLI do Dolfinhos: npx dolfinhos init coloca a camada de IA na sua aplicação.",
+  "license": "MIT",
+  "keywords": [
+    "dolfinhos",
+    "cli",
+    "ai",
+    "agents"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dolfinsis/dolfinhos-toolkit.git",
+    "directory": "packages/dolfinhos"
+  },
+  "homepage": "https://github.com/dolfinsis/dolfinhos-toolkit#readme",
+  "bugs": {
+    "url": "https://github.com/dolfinsis/dolfinhos-toolkit/issues"
+  },
+  "type": "module",
+  "bin": {
+    "dolfinhos": "./bin.js"
+  },
+  "files": [
+    "bin.js"
+  ],
+  "dependencies": {
+    "@dolfinhos/cli": "workspace:^"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
