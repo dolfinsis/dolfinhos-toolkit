@@ -63,4 +63,17 @@ describe('quadro de tarefas', () => {
     expect(taskInputSchema.safeParse({ title: 'Tarefa', assignee: { type: 'operator', id: 'vendas' } }).success).toBe(true);
     expect(tool('quadro_ver').kind).toBe('read');
   });
+
+  it('um usuário não devolve pela conversa a tarefa de um operador; o serviço devolve', async () => {
+    const store = createInMemoryTaskStore();
+    const task = await store.create({ tenantId: 't1', title: 'Cobrar', status: 'waiting', assignee: { type: 'operator', id: 'financeiro' } });
+    const update = boardTools({ store }).find((t) => t.name === 'quadro_atualizar')!;
+    for (const input of [{ situacao: 'aberta' }, { revisar_em_horas: 1 }]) {
+      await expect((async () => update.execute({ id: task.id, ponto_de_retomada: 'faça X', ...input }, user as any, meta as any))()).rejects.toThrow('devolver tarefas');
+    }
+    expect((await store.get('t1', task.id))!.checkpoint ?? null).toBeNull();
+    await update.execute({ id: task.id, relato: 'Cliente ligou' }, user as any, meta as any);
+    await update.execute({ id: task.id, situacao: 'aberta' }, service as any, meta as any);
+    expect((await store.get('t1', task.id))!.status).toBe('open');
+  });
 });

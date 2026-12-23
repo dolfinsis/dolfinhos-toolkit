@@ -14,7 +14,7 @@ function ProviderKey({
   children?: ReactNode;
   compact?: boolean;
 }) {
-  const { client, locale } = useStudio();
+  const { client, locale, tr } = useStudio();
   const id = useId();
   const [editing, setEditing] = useState(!provider.configured);
   const [value, setValue] = useState('');
@@ -31,7 +31,7 @@ function ProviderKey({
       await client.saveCredential(provider.name, value.trim());
       setValue('');
       setEditing(false);
-      setMessage({ tone: 'success', text: 'Chave testada e salva.' });
+      setMessage({ tone: 'success', text: tr('Key tested and saved.', 'Chave testada e salva.') });
       await onChanged('saved');
     } catch (e) {
       setMessage({
@@ -44,13 +44,13 @@ function ProviderKey({
   }
 
   async function remove() {
-    if (!window.confirm(`Remover a chave da ${provider.label}? O assistente e o bot deixam de usar esta conta.${provider.whenMissing ? ` ${provider.whenMissing}` : ''}`)) return;
+    if (!window.confirm(tr(`Remove the ${provider.label} key? The assistant and the bot stop using this account.${provider.whenMissing ? ` ${provider.whenMissing}` : ''}`, `Remover a chave da ${provider.label}? O assistente e o bot deixam de usar esta conta.${provider.whenMissing ? ` ${provider.whenMissing}` : ''}`))) return;
     setBusy('remove');
     setMessage(null);
     try {
       await client.removeCredential(provider.name);
       setEditing(true);
-      setMessage({ tone: 'success', text: 'Chave removida.' });
+      setMessage({ tone: 'success', text: tr('Key removed.', 'Chave removida.') });
       await onChanged('removed');
     } catch (e) {
       setMessage({
@@ -69,11 +69,11 @@ function ProviderKey({
           <p className="dlf-item-title">{provider.label}</p>
           {provider.configured && provider.updatedAt ? (
             <p className="dlf-item-meta">
-              Chave terminada em{' '}
+              {tr('Key ending in', 'Chave terminada em')}{' '}
               <span translate="no" style={{ fontVariantNumeric: 'tabular-nums' }}>
                 …{provider.last4}
               </span>{' '}
-              · salva em <time dateTime={provider.updatedAt}>{formatDateTime(provider.updatedAt, locale)}</time>
+              {tr('· saved', '· salva em')} <time dateTime={provider.updatedAt}>{formatDateTime(provider.updatedAt, locale)}</time>
             </p>
           ) : (
             <>
@@ -83,14 +83,14 @@ function ProviderKey({
           )}
         </div>
         <div className="dlf-actions">
-          {provider.configured ? <Badge tone="success">Configurada</Badge> : <Badge>Sem chave</Badge>}
+          {provider.configured ? <Badge tone="success">{tr('Set up', 'Configurada')}</Badge> : <Badge>{tr('No key', 'Sem chave')}</Badge>}
           {provider.configured && !editing && (
             <>
               <Button variant="ghost" disabled={!!busy} onClick={() => setEditing(true)}>
-                Trocar
+                {tr('Replace', 'Trocar')}
               </Button>
               <Button variant="ghost" loading={busy === 'remove'} disabled={!!busy} onClick={remove}>
-                Remover
+                {tr('Remove', 'Remover')}
               </Button>
             </>
           )}
@@ -107,9 +107,9 @@ function ProviderKey({
           }}
         >
           <Field
-            label={provider.configured ? 'Nova chave' : 'Chave de API'}
+            label={provider.configured ? tr('New key', 'Nova chave') : tr('API key', 'Chave de API')}
             htmlFor={`${id}-chave`}
-            hint="A chave é testada no provedor antes de salvar e fica criptografada. Ninguém consegue vê-la depois, nem aqui."
+            hint={tr('The key is tested with the provider before it is saved, and it is stored encrypted. Nobody can see it afterwards, not even here.', 'A chave é testada no provedor antes de salvar e fica criptografada. Ninguém consegue vê-la depois, nem aqui.')}
           >
             <input
               id={`${id}-chave`}
@@ -125,11 +125,11 @@ function ProviderKey({
           </Field>
           <div className="dlf-actions">
             <Button type="submit" variant="primary" loading={busy === 'save'} disabled={value.trim().length < 8}>
-              Testar e salvar
+              {tr('Test and save', 'Testar e salvar')}
             </Button>
             {provider.configured && (
               <Button variant="ghost" onClick={() => setEditing(false)}>
-                Cancelar
+                {tr('Cancel', 'Cancelar')}
               </Button>
             )}
           </div>
@@ -142,16 +142,16 @@ function ProviderKey({
 
 /** As chaves de API que esta empresa usa nos provedores de IA. Cada empresa paga o próprio uso. */
 export function ProviderKeys() {
-  const { client } = useStudio();
+  const { client, tr } = useStudio();
   const list = useResource(() => client.credentials(), [client]);
   return (
     <Section
-      title="Chave de IA"
-      description="A conta do provedor de IA que esta empresa usa. O gasto do assistente, do bot e das automações vai para ela, e a aba Custos mostra quanto."
+      title={tr('AI key', 'Chave de IA')}
+      description={tr('The AI provider account this company uses. It is billed for the assistant, the bot and the automations, and the Costs tab shows how much.', 'A conta do provedor de IA que esta empresa usa. O gasto do assistente, do bot e das automações vai para ela, e a aba Custos mostra quanto.')}
     >
       {list.error && <Notice tone="error">{list.error}</Notice>}
       {list.loading && !list.data && <Loading />}
-      {list.data && !list.data.length && <Empty title="A aplicação não usa chaves por empresa" />}
+      {list.data && !list.data.length && <Empty title={tr('The application doesn\'t use keys per company', 'A aplicação não usa chaves por empresa')} />}
       {!!list.data?.length && (
         <ul className="dlf-list">
           {list.data.map((p) => (
@@ -165,7 +165,7 @@ export function ProviderKeys() {
 
 /** Escolha do provedor em uso e de um modelo por papel, da lista que a chave da empresa enxerga. */
 function ModelChooser({ overview, provider, onSaved, onCancel }: { overview: ModelsOverview; provider: string; onSaved: () => Promise<void>; onCancel: () => void }) {
-  const { client } = useStudio();
+  const { client, tr } = useStudio();
   const id = useId();
   const label = overview.providers.find((p) => p.name === provider)?.label ?? provider;
   const list = useResource(() => client.availableModels(provider), [client, provider]);
@@ -202,16 +202,16 @@ function ModelChooser({ overview, provider, onSaved, onCancel }: { overview: Mod
   return (
     <form
       className="dlf-form"
-      aria-label={`Modelos do ${label}`}
+      aria-label={tr(`${label} models`, `Modelos do ${label}`)}
       onSubmit={(e) => {
         e.preventDefault();
         void save();
       }}
     >
-      <p className="dlf-item-title">Usar {label}</p>
+      <p className="dlf-item-title">{tr('Use', 'Usar')} {label}</p>
       {list.error && <Notice tone="error">{list.error}</Notice>}
-      {list.loading && !list.data && <Loading label="Buscando os modelos desta chave…" />}
-      {list.data && !list.data.length && <Notice tone="error">A chave não enxerga nenhum modelo de texto neste provedor.</Notice>}
+      {list.loading && !list.data && <Loading label={tr('Loading the models for this key…', 'Buscando os modelos desta chave…')} />}
+      {list.data && !list.data.length && <Notice tone="error">{tr('This key has no access to any text model at this provider.', 'A chave não enxerga nenhum modelo de texto neste provedor.')}</Notice>}
       {!!list.data?.length && (
         <div className="dlf-row">
           {overview.roles.map((role) => (
@@ -230,10 +230,10 @@ function ModelChooser({ overview, provider, onSaved, onCancel }: { overview: Mod
       {error && <Notice tone="error">{error}</Notice>}
       <div className="dlf-actions">
         <Button type="submit" variant="primary" loading={saving} disabled={!list.data?.length}>
-          Usar estes modelos
+          {tr('Use these models', 'Usar estes modelos')}
         </Button>
         <Button variant="ghost" onClick={onCancel}>
-          Cancelar
+          {tr('Cancel', 'Cancelar')}
         </Button>
       </div>
     </form>
@@ -245,7 +245,7 @@ function ModelChooser({ overview, provider, onSaved, onCancel }: { overview: Mod
  * ChatGPT…), qual deles está em uso e o modelo de cada papel.
  */
 export function ModelSettings() {
-  const { client } = useStudio();
+  const { client, tr } = useStudio();
   const overview = useResource(() => client.models(), [client]);
   const keys = useResource(() => client.credentials(), [client]);
   const [choosing, setChoosing] = useState<string | null>(null);
@@ -261,10 +261,10 @@ export function ModelSettings() {
   const roleLabel = (name: string) => o?.roles.find((r) => r.name === name)?.label ?? name;
 
   async function reset() {
-    if (!window.confirm('Voltar ao automático? A empresa passa a usar a primeira chave cadastrada com os modelos sugeridos, ou a conta da plataforma.')) return;
+    if (!window.confirm(tr('Go back to automatic? The company will use the first saved key with the suggested models, or the platform account.', 'Voltar ao automático? A empresa passa a usar a primeira chave cadastrada com os modelos sugeridos, ou a conta da plataforma.'))) return;
     try {
       await client.resetModels();
-      setMessage({ tone: 'success', text: 'Voltou ao automático.' });
+      setMessage({ tone: 'success', text: tr('Back to automatic.', 'Voltou ao automático.') });
       await refresh();
     } catch (e) {
       setMessage({
@@ -284,14 +284,14 @@ export function ModelSettings() {
   return (
     <div className="dlf-stack">
       <Section
-        title="Modelo de IA"
-        description="Qual provedor de IA esta empresa usa, com a chave dela, e o modelo de cada parte do assistente. O gasto vai para a conta do provedor, e a aba Custos mostra quanto."
+        title={tr('AI model', 'Modelo de IA')}
+        description={tr('Which AI provider this company uses, with its own key, and the model for each part of the assistant. The provider account is billed, and the Costs tab shows how much.', 'Qual provedor de IA esta empresa usa, com a chave dela, e o modelo de cada parte do assistente. O gasto vai para a conta do provedor, e a aba Custos mostra quanto.')}
       >
         {message && <Notice tone={message.tone}>{message.text}</Notice>}
         {o.active ? (
           <div className="dlf-notice">
             <p className="dlf-item-title">
-              Em uso: {labelOf(o.active.provider)} {o.active.source === 'empresa' ? '(chave da empresa)' : '(conta de IA da plataforma)'}
+              {tr('In use:', 'Em uso:')} {labelOf(o.active.provider)} {o.active.source === 'empresa' ? tr('(company key)', '(chave da empresa)') : tr('(platform AI account)', '(conta de IA da plataforma)')}
             </p>
             <dl className="dlf-dl">
               {Object.entries(o.active.models).map(([role, model]) => (
@@ -304,22 +304,22 @@ export function ModelSettings() {
             {o.chosen && (
               <div className="dlf-actions" style={{ marginTop: '0.75rem' }}>
                 <Button variant="ghost" onClick={reset}>
-                  Voltar ao automático
+                  {tr('Back to automatic', 'Voltar ao automático')}
                 </Button>
               </div>
             )}
           </div>
         ) : (
-          <Notice tone="error">Esta empresa está sem IA: cadastre a chave de um provedor abaixo.</Notice>
+          <Notice tone="error">{tr('This company has no AI: add a provider key below.', 'Esta empresa está sem IA: cadastre a chave de um provedor abaixo.')}</Notice>
         )}
         {o.active?.source === 'plataforma' && whenMissing && <p className="dlf-muted dlf-measure">{whenMissing}</p>}
         {o.chosen && !chosenKeySaved && (
-          <Notice tone="error">A chave do {labelOf(o.chosen.provider)} foi removida: a empresa voltou para o que está em uso acima.</Notice>
+          <Notice tone="error">{tr('The key for', 'A chave do')} {labelOf(o.chosen.provider)} {tr('was removed: the company went back to what is in use above.', 'foi removida: a empresa voltou para o que está em uso acima.')}</Notice>
         )}
       </Section>
 
-      <Section title="Provedores" description="Cadastre a chave de um ou mais provedores e escolha qual usar.">
-        {!keys.data.length && <Empty title="A aplicação não usa chaves por empresa" />}
+      <Section title={tr('Providers', 'Provedores')} description={tr('Add the key of one or more providers and choose which one to use.', 'Cadastre a chave de um ou mais provedores e escolha qual usar.')}>
+        {!keys.data.length && <Empty title={tr('The application doesn\'t use keys per company', 'A aplicação não usa chaves por empresa')} />}
         {!!keys.data.length && (
           <ul className="dlf-list">
             {keys.data.map((p) => {
@@ -338,9 +338,9 @@ export function ModelSettings() {
                 >
                   {p.configured && choosing !== p.name && (
                     <div className="dlf-actions">
-                      {inUse && <Badge tone="accent">Em uso</Badge>}
+                      {inUse && <Badge tone="accent">{tr('In use', 'Em uso')}</Badge>}
                       <Button variant={inUse ? 'ghost' : 'secondary'} onClick={() => setChoosing(p.name)}>
-                        {inUse ? 'Trocar os modelos' : `Usar ${p.label}`}
+                        {inUse ? tr('Change the models', 'Trocar os modelos') : tr(`Use ${p.label}`, `Usar ${p.label}`)}
                       </Button>
                     </div>
                   )}
@@ -353,7 +353,7 @@ export function ModelSettings() {
                         setChoosing(null);
                         setMessage({
                           tone: 'success',
-                          text: `Pronto: esta empresa agora usa ${p.label}.`,
+                          text: tr(`Done: this company now uses ${p.label}.`, `Pronto: esta empresa agora usa ${p.label}.`),
                         });
                         await refresh();
                       }}

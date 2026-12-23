@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { capabilityInfo, createOrchestrator, defineTool, searchCatalog, toSessionSnapshot, type AuditEntry, type CatalogEntry, type DolfinhosTool } from '../src/index.js';
+import { capabilityInfo, createInMemoryOperatorStore, createOrchestrator, defineTool, searchCatalog, toSessionSnapshot, type AuditEntry, type CatalogEntry, type DolfinhosTool } from '../src/index.js';
 import { collect, scriptedModel } from './helpers.js';
 
 const ctx = { actor: { type: 'user' as const, id: 'ana', tenantId: 't1', roles: ['ADMIN'] }, channel: 'app' };
@@ -332,5 +332,62 @@ describe('revisão da Fase B', () => {
     const pod = createOrchestrator({ name: 'p', capabilities: catalog([]), model });
     await collect({ pod, ctx, message: 'oi', policies: [[{ match: { kind: 'read' }, mode: 'deny' }]] });
     expect(model.doStreamCalls[0]!.tools!.map((t) => t.name).sort()).toEqual(['buscar_capacidades', 'delegar_tarefa', 'propor_plano']);
+  });
+});
+
+describe("createOrchestrator com delegation: 'auto'", () => {
+  const toolNames = (model: ReturnType<typeof scriptedModel>, call = 0) => (model.doStreamCalls[call]!.tools ?? []).map((t) => t.name);
+
+  it('altera direto, sem especialista, e a alteração continua pedindo aprovação', async () => {
+    const executed: string[] = [];
+    const model = scriptedModel([{ toolCalls: [{ name: 'criar_funil', input: { nome: 'Vendas' } }] }, { text: 'Criado.' }]);
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog(executed), model, delegation: 'auto' });
+
+    const first = await collect({ pod, ctx, message: 'cria o funil Vendas' });
+    expect(first.result.status).toBe('awaiting_approval');
+    expect(executed).toEqual([]);
+    expect(toolNames(model)).toEqual(expect.arrayContaining(['propor_plano', 'criar_funil', 'excluir_fase', 'ver_funil']));
+    expect(toolNames(model)).not.toContain('delegar_tarefa');
+    expect(toolNames(model)).not.toContain('buscar_capacidades');
+    expect(JSON.stringify(model.doStreamCalls[0]!.prompt) + JSON.stringify(model.doStreamCalls[0]!.tools)).not.toMatch(/delegar_tarefa|buscar_capacidades/);
+
+    const pending = first.result.pending!;
+    const second = await collect({ pod, ctx, messages: first.result.messages, pending, approval: { executionId: pending.executionId, approved: true } });
+    expect(second.result.status).toBe('completed');
+    expect(executed).toEqual(['criar_funil:{"nome":"Vendas"}']);
+    expect(model.doStreamCalls).toHaveLength(2);
+    expect(second.result.agents).toEqual([]);
+  });
+
+  it('o plano aprovado libera as ações do próprio assistente, mas não a exclusão', async () => {
+    const executed: string[] = [];
+    const model = scriptedModel([
+      { toolCalls: [{ name: 'propor_plano', input: { passos: [{ descricao: 'Renomear e excluir', capacidades: ['renomear_fase', 'excluir_fase'] }] } }] },
+      { toolCalls: [{ name: 'renomear_fase', input: { id: '1' } }, { name: 'excluir_fase', input: { id: '2' }, id: 'x' }] },
+    ]);
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog(executed), model, delegation: 'auto' });
+    const first = await collect({ pod, ctx, message: 'renomeia a 1 e exclui a 2' });
+    const pending = first.result.pending!;
+    const second = await collect({ pod, ctx, messages: first.result.messages, pending, approval: { executionId: pending.executionId, approved: true } });
+    expect(executed).toEqual(['renomear_fase:{"id":"1"}']);
+    expect(second.result.pending?.call.toolName).toBe('excluir_fase');
+  });
+
+  it('com operadores, continua podendo acionar a equipe', async () => {
+    const model = scriptedModel([{ text: 'oi' }]);
+    const pod = createOrchestrator({ name: 'p', capabilities: catalog([]), model, delegation: 'auto', operators: { store: createInMemoryOperatorStore() } });
+    await collect({ pod, ctx, message: 'oi' });
+    expect(toolNames(model)).toEqual(expect.arrayContaining(['acionar_operador', 'propor_operador', 'criar_funil']));
+    expect(JSON.stringify(model.doStreamCalls[0]!.tools)).not.toMatch(/delegar_tarefa|buscar_capacidades/);
+  });
+
+  it('delega quando o catálogo passa de 40 ações', async () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => defineTool({ name: `acao_${i}`, kind: 'update', description: 'x', parameters: z.object({}), execute: () => 1 }));
+    for (const [size, delegates] of [[40, false], [41, true]] as const) {
+      const model = scriptedModel([{ text: 'oi' }]);
+      await collect({ pod: createOrchestrator({ name: 'p', capabilities: many(size), model, delegation: 'auto' }), ctx, message: 'oi' });
+      expect(toolNames(model).includes('delegar_tarefa')).toBe(delegates);
+      expect(toolNames(model).includes('acao_0')).toBe(!delegates);
+    }
   });
 });

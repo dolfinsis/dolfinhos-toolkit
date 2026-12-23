@@ -54,17 +54,17 @@ export interface StudioPageOptions {
 
 export function studioHtml({ appName, appUrl, endpoint = '/dolfinhos', assets = '/studio/assets/' }: StudioPageOptions) {
   return `<!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Assistente de IA · ${escape(appName)}</title>
+<title>AI assistant · ${escape(appName)}</title>
 <link rel="stylesheet" href="${escape(assets)}studio.css">
 </head>
 <body>
 <div id="root" data-app-name="${escape(appName)}" data-endpoint="${escape(endpoint)}"${appUrl ? ` data-app-url="${escape(appUrl)}"` : ''}></div>
-<noscript>Ative o JavaScript para usar o assistente de IA.</noscript>
+<noscript>Turn on JavaScript to use the AI assistant. Ative o JavaScript para usar o assistente de IA.</noscript>
 <script src="${escape(assets)}studio.js" defer></script>
 </body>
 </html>

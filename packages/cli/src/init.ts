@@ -56,17 +56,11 @@ export async function detectProject(dir: string): Promise<Project | null> {
   const appModule = join(dir, srcDir, 'app.module.ts');
   const mainFile = join(dir, srcDir, 'main.ts');
   const main = existsSync(mainFile) ? readMain(await readFile(mainFile, 'utf8')) : { globalPrefix: null, port: 3000 };
-  return { dir, name: (pkg.name ?? 'a aplicação').replace(/^@[^/]+\//, ''), framework, pm, deps, srcDir, appModule: existsSync(appModule) ? appModule : null, ...main };
+  return { dir, name: (pkg.name ?? 'my-app').replace(/^@[^/]+\//, ''), framework, pm, deps, srcDir, appModule: existsSync(appModule) ? appModule : null, ...main };
 }
 
 export function installCommand(pm: PackageManager, packages: string[]): [string, string[]] {
   return [pm, [pm === 'npm' ? 'install' : 'add', ...packages]];
-}
-
-/** Maior versão principal pedida no package.json (`^3.22.4` → 3), ou null. */
-export function majorOf(range: string | undefined): number | null {
-  const match = range?.match(/(\d+)\./) ?? range?.match(/^\D*(\d+)$/);
-  return match ? Number(match[1]) : null;
 }
 
 // --- provedores -----------------------------------------------------------------
@@ -88,7 +82,7 @@ export const PROVIDERS: ProviderInfo[] = [
     factory: 'deepseekProvider',
     env: 'DEEPSEEK_API_KEY',
     model: 'deepseek-chat',
-    keysAt: 'platform.deepseek.com, em API keys',
+    keysAt: 'platform.deepseek.com (API keys)',
     models: { url: 'https://api.deepseek.com/models', headers: (key) => ({ authorization: `Bearer ${key}` }) },
   },
   {
@@ -97,7 +91,7 @@ export const PROVIDERS: ProviderInfo[] = [
     factory: 'anthropicProvider',
     env: 'ANTHROPIC_API_KEY',
     model: 'claude-sonnet-5-5',
-    keysAt: 'platform.claude.com, em API keys',
+    keysAt: 'platform.claude.com (API keys)',
     models: { url: 'https://api.anthropic.com/v1/models', headers: (key) => ({ 'x-api-key': key, 'anthropic-version': '2023-06-01' }) },
   },
   {
@@ -106,7 +100,7 @@ export const PROVIDERS: ProviderInfo[] = [
     factory: 'openaiProvider',
     env: 'OPENAI_API_KEY',
     model: 'gpt-4.1-mini',
-    keysAt: 'platform.openai.com, em API keys',
+    keysAt: 'platform.openai.com (API keys)',
     models: { url: 'https://api.openai.com/v1/models', headers: (key) => ({ authorization: `Bearer ${key}` }) },
   },
 ];
@@ -116,10 +110,10 @@ export async function checkKey(provider: ProviderInfo, key: string, doFetch: typ
   try {
     const res = await doFetch(provider.models.url, { headers: provider.models.headers(key), signal: AbortSignal.timeout(10_000) });
     if (res.ok) return true;
-    if (res.status === 401 || res.status === 403) return `${provider.label} recusou a chave (${res.status}). Confira se copiou inteira.`;
-    return `${provider.label} respondeu ${res.status}. A chave foi guardada assim mesmo; teste depois com "dolfinhos doctor".`;
+    if (res.status === 401 || res.status === 403) return `${provider.label} rejected the key (${res.status}). Check that you copied all of it.`;
+    return `${provider.label} answered ${res.status}. The key was saved anyway; test it later with "dolfinhos doctor".`;
   } catch (error) {
-    return `Não consegui falar com ${provider.label} (${(error as Error).message}). A chave foi guardada assim mesmo.`;
+    return `Couldn't reach ${provider.label} (${(error as Error).message}). The key was saved anyway.`;
   }
 }
 
@@ -127,29 +121,30 @@ export async function checkKey(provider: ProviderInfo, key: string, doFetch: typ
 
 export function configSource({ appName, provider, postgres, globalPrefix = null, port = 3000 }: { appName: string; provider: ProviderInfo; postgres: boolean; globalPrefix?: string | null; port?: number }) {
   const app = [
-    globalPrefix ? `  // O mesmo app.setGlobalPrefix do main.ts.\n  globalPrefix: ${quote(globalPrefix)},\n` : '',
-    port !== 3000 ? `  // Onde a própria API atende, para as ações chamarem as rotas como o usuário.\n  apiUrl: \`http://127.0.0.1:\${process.env.PORT ?? ${port}}\`,\n` : '',
+    globalPrefix ? `  // The same as app.setGlobalPrefix in main.ts.\n  globalPrefix: ${quote(globalPrefix)},\n` : '',
+    port !== 3000 ? `  // Where your own API listens, so actions can call its routes as the user.\n  apiUrl: \`http://127.0.0.1:\${process.env.PORT ?? ${port}}\`,\n` : '',
   ].join('');
-  return `import { defineDolfinhos } from '@dolfinhos/nestjs';
-import { ${provider.factory} } from '@dolfinhos/providers';
-${postgres ? "import { postgresStores } from '@dolfinhos/db-postgres';\nimport { Pool } from 'pg';\n" : ''}
-// Lê o .env se a aplicação ainda não leu (o Nest não lê sozinho). Não troca o que já está no ambiente.
+  return `import { ${postgres ? 'postgresStores, ' : ''}${provider.factory} } from 'dolfinhos';
+import { defineDolfinhos } from 'dolfinhos/nestjs';
+${postgres ? "import { Pool } from 'pg';\n" : ''}
+// Reads .env if the application hasn't yet (Nest doesn't by itself). Never replaces what is already in the environment.
 try {
   process.loadEnvFile();
 } catch {
-  // Sem .env: valem as variáveis do ambiente.
+  // No .env: the environment variables are used.
 }
 
 /**
- * Configuração do Dolfinhos. As ações vêm das rotas da aplicação; aqui você
- * diz quem é o usuário e qual modelo usar. O resto tem padrão e pode ser
- * trocado aqui mesmo (regras, operadores, armazenamento): veja defineDolfinhos.
+ * Dolfinhos configuration. Actions come from your application's routes; here
+ * you say who the user is and which model to use. Everything else has a default
+ * you can change here (rules, operators, storage): see defineDolfinhos.
  */
 export const dolfinhosConfig = defineDolfinhos({
   appName: ${quote(appName)},
 
-  // Quem está pedindo: o usuário que o seu guard de autenticação pôs na requisição.
-  // Ajuste os campos ao formato do seu usuário. Sem usuário, o Dolfinhos responde 401.
+  // Who is asking: the user your auth guard put in the request.
+  // Adjust the fields to your user. Without a user, Dolfinhos answers 401.
+  // Several companies? Always fill in tenantId: users without one share data.
   context: (req) => {
     const user = req.user;
     if (!user) return null;
@@ -159,19 +154,19 @@ export const dolfinhosConfig = defineDolfinhos({
     return { actor: { type: 'user', id, tenantId, roles }, tenantId, userId: id };
   },
 
-  // Quem administra a IA: regras, auditoria e operadores no Studio.
+  // Who manages the AI: rules, audit and operators in the Studio.
   adminRoles: ['ADMIN'],
 
   model: ${provider.factory}().model(process.env.${provider.env} ?? '', process.env.DOLFINHOS_MODEL ?? '${provider.model}'),
 ${app ? `\n${app}` : ''}${
   postgres
     ? `
-  // Conversas, regras, auditoria e memória no Postgres (schema "dolfinhos", criado ao subir).
+  // Conversations, rules, audit and memory in Postgres ("dolfinhos" schema, created on startup).
   stores: postgresStores(new Pool({ connectionString: process.env.DATABASE_URL, max: 4 })),
 `
     : `
-  // Sem "stores", tudo fica em memória e some ao reiniciar: bom para experimentar.
-  // Para guardar: npm i @dolfinhos/db-postgres pg e
+  // Without "stores", everything stays in memory and disappears on restart: fine for trying it out.
+  // To keep it, install pg, import Pool and postgresStores, and add:
   // stores: postgresStores(new Pool({ connectionString: process.env.DATABASE_URL })),
 `
 }});
@@ -194,7 +189,7 @@ export function importPath(from: string, to: string) {
 export function patchAppModule(source: string, configImport: string): string | 'already' | null {
   if (/\bDolfinhosModule\b/.test(source)) return 'already';
   if ((source.match(/@Module\s*\(\s*\{/g) ?? []).length !== 1) return null;
-  const lines = `import { DolfinhosModule } from '@dolfinhos/nestjs';\nimport { dolfinhosConfig } from '${configImport}';\n`;
+  const lines = `import { DolfinhosModule } from 'dolfinhos/nestjs';\nimport { dolfinhosConfig } from '${configImport}';\n`;
   const lastImport = [...source.matchAll(/^import[\s\S]*?from\s+['"][^'"]+['"];?[ \t]*$/gm)].pop();
   const at = lastImport ? lastImport.index + lastImport[0].length + 1 : 0;
   let out = source.slice(0, at) + lines + (lastImport ? '' : '\n') + source.slice(at);
@@ -263,16 +258,16 @@ export async function init(options: InitOptions): Promise<number> {
   const say = (text = '') => out.write(`${text}\n`);
   const project = await detectProject(options.dir);
   if (!project) {
-    say('Não achei um package.json aqui. Rode na pasta da sua aplicação.');
+    say('No package.json here. Run this in your application folder.');
     return 1;
   }
   if (project.framework !== 'nestjs') {
     const how =
       project.framework === 'other'
-        ? 'Para Java, .NET, Go ou Python, use o servidor separado (imagem Docker): veja "Começo rápido (Java, .NET, Go, Python)" no README.'
-        : 'Para Express, Fastify e Next.js, o Dolfinhos roda como servidor separado e lê o OpenAPI da aplicação: veja "Começo rápido (Express, Fastify, Next.js)" no README.';
-    say(`Este comando por enquanto configura aplicações NestJS sozinho. ${how}`);
-    say('https://github.com/dolfinsis/dolfinhos-toolkit#readme');
+        ? 'Python (FastAPI) and Java (Spring Boot) have their own packages, and other languages can use the separate server.'
+        : 'For Express, Fastify and Next.js, Dolfinhos runs as a separate server that reads your OpenAPI document.';
+    say(`For now, this command only sets up NestJS applications. ${how} See:`);
+    say('https://github.com/dolfinsis/dolfinhos-toolkit/blob/main/docs/getting-started.md');
     return 1;
   }
 
@@ -295,68 +290,62 @@ export async function init(options: InitOptions): Promise<number> {
   };
 
   try {
-    say(`Dolfinhos em ${project.name} (NestJS, ${project.pm}).`);
+    say(`Dolfinhos in ${project.name} (NestJS, ${project.pm}).`);
     say();
 
     // 1. Provedor e chave do modelo.
     let provider = PROVIDERS.find((p) => p.id === options.provider);
     if (options.provider && !provider) {
-      say(`Provedor "${options.provider}" desconhecido. Use: ${PROVIDERS.map((p) => p.id).join(', ')}.`);
+      say(`Unknown provider "${options.provider}". Use: ${PROVIDERS.map((p) => p.id).join(', ')}.`);
       return 1;
     }
     if (!provider && !rl) provider = PROVIDERS[0]!;
     if (!provider) {
-      say('Qual modelo de IA vai usar?');
+      say('Which AI provider will you use?');
       PROVIDERS.forEach((p, i) => say(`  ${i + 1}. ${p.label}`));
-      const choice = await ask('Número [1]: ', '1');
+      const choice = await ask('Number [1]: ', '1');
       provider = PROVIDERS[Number(choice) - 1] ?? PROVIDERS[0]!;
     }
 
     const envFile = join(project.dir, '.env');
     const env = existsSync(envFile) ? await readFile(envFile, 'utf8') : '';
     let key = readEnvValue(env, provider.env) ?? process.env[provider.env] ?? '';
-    if (key) say(`Chave ${provider.env} já configurada.`);
+    if (key) say(`${provider.env} is already set.`);
     else if (rl) {
-      say(`Cole a chave do ${provider.label} (crie em ${provider.keysAt}). Ela vai para o .env; Enter para pôr depois.`);
+      say(`Paste your ${provider.label} key (create one at ${provider.keysAt}). It goes into .env. Press Enter to add it later.`);
       for (let attempt = 0; attempt < 3 && !key; attempt++) {
-        const typed = await askSecret('Chave: ');
+        const typed = await askSecret('Key: ');
         if (!typed) break;
         const ok = await checkKey(provider, typed, options.fetch);
         if (ok === true) {
           key = typed;
-          say('Chave aceita.');
+          say('Key accepted.');
         } else {
           say(ok);
-          if (!/recusou/.test(ok)) key = typed;
+          if (!/rejected the key/.test(ok)) key = typed;
         }
       }
     }
 
     // 2. Banco: o Postgres do DATABASE_URL, se houver; senão, em memória.
     const hasDatabase = Boolean(readEnvValue(env, 'DATABASE_URL') ?? process.env.DATABASE_URL);
-    const postgres = hasDatabase && /^s/i.test(await ask('Achei DATABASE_URL. Guardar conversas, regras e auditoria nesse Postgres? [S/n] ', 's'));
+    const postgres = hasDatabase && /^[ys]/i.test(await ask('Found DATABASE_URL. Keep conversations, rules and audit in that Postgres? [Y/n] ', 'y'));
 
     // 3. Pacotes.
-    const version = `^${options.version}`;
-    const wanted = ['@dolfinhos/nestjs', '@dolfinhos/core', '@dolfinhos/server', '@dolfinhos/providers'].map((p) => `${p}@${version}`);
-    if (postgres) wanted.push(`@dolfinhos/db-postgres@${version}`, ...(project.deps.pg ? [] : ['pg']));
-    if (!project.deps.ai) wanted.push('ai@^7');
-    const zod = majorOf(project.deps.zod);
-    if (zod === null) wanted.push('zod@^4');
-    else if (zod < 4) say(`Aviso: o projeto usa zod ${project.deps.zod}; o Dolfinhos precisa do zod 4. Atualize quando puder (o zod 4 lê os schemas da v3 com "zod/v3").`);
+    const wanted = [`dolfinhos@^${options.version}`, ...(postgres && !project.deps.pg ? ['pg'] : [])];
 
     const [command, args] = installCommand(project.pm, wanted);
     if (options.install) {
       say();
-      say(`Vou instalar: ${wanted.join(' ')}`);
-      const go = await ask('Continuar? [S/n] ', 's');
-      if (!/^s/i.test(go)) {
-        say('Nada foi instalado nem alterado.');
+      say(`Installing: ${wanted.join(' ')}`);
+      const go = await ask('Continue? [Y/n] ', 'y');
+      if (!/^[ys]/i.test(go)) {
+        say('Nothing was installed or changed.');
         return 1;
       }
       const code = await (options.run ?? runCommand)(command, args, project.dir);
       if (code !== 0) {
-        say(`A instalação falhou (${command} saiu com código ${code}). Nada foi alterado no código.`);
+        say(`The installation failed (${command} exited with code ${code}). Your code was not changed.`);
         return 1;
       }
     }
@@ -365,48 +354,48 @@ export async function init(options: InitOptions): Promise<number> {
     const configFile = join(project.dir, project.srcDir, 'dolfinhos.config.ts');
     const done: string[] = [];
     const todo: string[] = [];
-    if (existsSync(configFile)) say(`Já existe ${relative(project.dir, configFile)}: mantido.`);
+    if (existsSync(configFile)) say(`${relative(project.dir, configFile)} already exists: kept.`);
     else {
       await writeFile(configFile, configSource({ appName: project.name, provider, postgres, globalPrefix: project.globalPrefix, port: project.port }));
-      done.push(`criei ${relative(project.dir, configFile)}`);
+      done.push(`created ${relative(project.dir, configFile)}`);
     }
 
     if (project.appModule) {
       const source = await readFile(project.appModule, 'utf8');
       const patched = patchAppModule(source, importPath(project.appModule, configFile));
-      if (patched === 'already') say('O AppModule já registra o DolfinhosModule.');
+      if (patched === 'already') say('The AppModule already registers DolfinhosModule.');
       else if (patched) {
         await writeFile(project.appModule, patched);
-        done.push(`registrei o módulo em ${relative(project.dir, project.appModule)}`);
-      } else todo.push(`No AppModule, acrescente em imports: DolfinhosModule.forRoot(dolfinhosConfig) (de '@dolfinhos/nestjs' e '${importPath(project.appModule, configFile)}').`);
-    } else todo.push(`Não achei ${project.srcDir}/app.module.ts. No módulo raiz, acrescente em imports: DolfinhosModule.forRoot(dolfinhosConfig).`);
+        done.push(`registered the module in ${relative(project.dir, project.appModule)}`);
+      } else todo.push(`in your AppModule, add to imports: DolfinhosModule.forRoot(dolfinhosConfig) (from 'dolfinhos/nestjs' and '${importPath(project.appModule, configFile)}').`);
+    } else todo.push(`${project.srcDir}/app.module.ts not found. In your root module, add to imports: DolfinhosModule.forRoot(dolfinhosConfig).`);
 
     const additions = envAdditions(env, { [provider.env]: key });
     if (additions) {
       await writeFile(envFile, env + additions);
-      done.push(key ? `guardei a chave em .env` : `deixei ${provider.env}= no .env para você preencher`);
+      done.push(key ? 'saved the key in .env' : `left ${provider.env}= in .env for you to fill in`);
     }
-    if (!key) todo.push(`Preencha ${provider.env} no .env (crie a chave em ${provider.keysAt}).`);
+    if (!key) todo.push(`fill in ${provider.env} in .env (create the key at ${provider.keysAt}).`);
 
     const gitignoreFile = join(project.dir, '.gitignore');
     const gitignore = existsSync(gitignoreFile) ? await readFile(gitignoreFile, 'utf8') : '';
     if (!ignoresEnv(gitignore)) {
       await writeFile(gitignoreFile, `${gitignore}${gitignore && !gitignore.endsWith('\n') ? '\n' : ''}.env\n`);
-      done.push('pus .env no .gitignore');
+      done.push('added .env to .gitignore');
     }
 
     say();
-    if (done.length) say(`Pronto: ${done.join('; ')}.`);
-    for (const item of todo) say(`Falta: ${item}`);
+    if (done.length) say(`Done: ${done.join('; ')}.`);
+    for (const item of todo) say(`Still to do: ${item}`);
     const endpoint = `http://localhost:${project.port}/${project.globalPrefix ? `${project.globalPrefix}/` : ''}dolfinhos`;
     const custom = endpoint !== 'http://localhost:3000/dolfinhos';
     say();
-    say('Agora:');
-    say(`  1. Suba a aplicação (${project.pm === 'npm' ? 'npm run' : project.pm} start:dev).`);
-    say(`  2. Abra ${endpoint}/studio logado na aplicação.`);
-    say(`     Login por token (Bearer)? Abra ${endpoint}/studio#token=<seu token>.`);
-    say(`  3. Se algo não responder: npx dolfinhos doctor${custom ? ` --url ${endpoint}` : ''} --token <seu token>`);
-    if (!postgres) say('Os dados ficam em memória até você configurar o Postgres (veja o comentário no dolfinhos.config.ts).');
+    say('Next:');
+    say(`  1. Start your application (${project.pm === 'npm' ? 'npm run' : project.pm} start:dev).`);
+    say(`  2. Open ${endpoint}/studio, signed in to your application.`);
+    say(`     Using token login (Bearer)? Open ${endpoint}/studio#token=<your token>.`);
+    say(`  3. If something doesn't work: npx dolfinhos doctor${custom ? ` --url ${endpoint}` : ''} --token <your token>`);
+    if (!postgres) say('Data stays in memory until you set up Postgres (see the comment in dolfinhos.config.ts).');
     return 0;
   } finally {
     rl?.close();

@@ -1,14 +1,15 @@
 # @dolfinhos/providers
 
+> Parte interna do toolkit: quem usa instala o pacote [`dolfinhos`](../dolfinhos/README.md), que já traz tudo.
+
 Provedores de IA prontos para o Dolfinhos: DeepSeek, Claude (Anthropic) e ChatGPT (OpenAI). Cada um monta o modelo do AI SDK com a chave da empresa, testa a chave antes de salvar e lista os modelos de texto que ela enxerga, para a empresa escolher.
 
 ```bash
-npm install @dolfinhos/providers @dolfinhos/core ai
+npm install dolfinhos
 ```
 
 ```ts
-import { createModelRouter } from '@dolfinhos/core';
-import { anthropicProvider, deepseekProvider, openaiProvider } from '@dolfinhos/providers';
+import { anthropicProvider, createModelRouter, deepseekProvider, openaiProvider } from 'dolfinhos';
 
 const models = createModelRouter({
   providers: {

@@ -1,5 +1,6 @@
 import {
   capabilityInfo,
+  checkPolicy,
   encodeSSE,
   runPod,
   SessionConflictError,
@@ -26,13 +27,6 @@ import {
   type TenantModelConfig,
   type CredentialInfo,
   type CredentialStore,
-  connectorKey,
-  readConnector,
-  type ConnectorDefinition,
-  type ConnectorField,
-  type ConnectorValues,
-  type InboundMessage,
-  type InboundRequest,
   type Fact,
   type FactStore,
   type FactSubject,
@@ -83,6 +77,7 @@ import {
   type OperatorActivity,
   type TelemetryTracer,
   withSpan,
+  type PolicyCheck,
   type PolicyRule,
   type RunErrorCode,
   type ServerContext,
@@ -101,13 +96,14 @@ import {
   nextCronRun,
   parseCron,
   retryDelay,
+  sha256,
   type Job,
   type JobQueue,
   type TenantSchedule,
 } from '@dolfinhos/core';
 import type { ModelMessage } from 'ai';
 import { z } from 'zod';
-import { createMcpServer, type McpServer, type McpServerConfig } from './mcp.js';
+import { createMcpServer, withTenant, type McpServer, type McpServerConfig } from './mcp.js';
 
 /** De onde veio uma execução. */
 export type RunSource = 'panel' | 'chat' | 'approve' | 'task' | 'inbox' | 'event' | 'schedule' | 'board';
@@ -277,18 +273,21 @@ export interface DolfinhosConfig<TCtx extends object = ServerContext> {
   /** Provedores e modelos por empresa (`createModelRouter`): rotas `/dolfinhos/models` e a tela de modelos. */
   models?: ModelRouter;
   /**
-   * Conectores que a empresa liga no Studio (rotas `/dolfinhos/connectors`).
-   * Os dados vão para o cofre de `credentials`. Passe as ações ao
-   * `createOrchestrator` com `connectorTools(connectors, credentials.store)`.
+   * Mensagens que chegam pelos canais da própria aplicação (WhatsApp, e-mail,
+   * chat do site…). A aplicação recebe no webhook dela, com o provedor que já
+   * usa, e repassa com `inbound.receive`; a resposta volta por `reply`, também
+   * depois de uma aprovação. Sem isto, nada que vem de fora chega ao bot.
    */
-  connectors?: ConnectorDefinition<any>[];
-  /**
-   * Pod que atende as mensagens que chegam pelos conectores (WhatsApp,
-   * e-mail). Sem ele, os conectores só enviam: quem escreve de fora não pode
-   * cair no assistente interno, que consulta os dados da empresa. Dê a ele só
-   * o que um cliente pode ver (ex.: a base de conhecimento com `audience: 'all'`).
-   */
-  inboundPod?: string;
+  inbound?: {
+    /**
+     * Pod que atende quem escreve de fora. Não use o assistente interno, que
+     * consulta os dados da empresa: dê a ele só o que um cliente pode ver
+     * (ex.: a base de conhecimento com `audience: 'all'`).
+     */
+    pod: string;
+    /** Envia a resposta pelo canal da aplicação. */
+    reply(args: { tenantId: string | null; channel: string; message: InboundMessage; text: string }): Promise<void>;
+  };
   /** Também auditar consultas (padrão: só o que muda dados ou fala com alguém). */
   auditReads?: boolean;
   /**
@@ -336,6 +335,8 @@ interface RunOptions {
   meta?: Record<string, unknown>;
   decidedBy?: Actor;
   history?: ModelMessage[];
+  /** Id do trabalho da fila: as novas tentativas mandam as mesmas chaves de idempotência. */
+  idempotencyScope?: string;
 }
 
 export interface HandleArgs<TCtx extends object> {
@@ -468,22 +469,16 @@ export interface Dolfinhos<TCtx extends object = ServerContext> {
     remove(tenantId: string | null, name: string, actor?: Actor): Promise<void>;
     get(tenantId: string | null, name: string): Promise<string | null>;
   };
-  /** Conectores (WhatsApp, e-mail, busca…) que a empresa escolhe, testa e liga. Segredos só pelo final. */
-  connectors: {
-    list(tenantId: string | null): Promise<ConnectorView[]>;
-    /** Testa sem gravar. Segredo em branco usa o que já está salvo. */
-    test(tenantId: string | null, id: string, values: unknown): Promise<{ ok: true } | { ok: false; message: string }>;
-    /** Testa e grava ligado. Lança `ConnectorValidationError` com a mensagem para a pessoa. */
-    save(tenantId: string | null, id: string, values: unknown, actor?: Actor): Promise<ConnectorView>;
-    /** Liga ou desliga sem apagar os dados. */
-    setEnabled(tenantId: string | null, id: string, enabled: boolean, actor?: Actor): Promise<ConnectorView>;
-    remove(tenantId: string | null, id: string, actor?: Actor): Promise<void>;
+  /** Mensagens que chegam pelos canais da aplicação (configure `inbound`). */
+  inbound: {
     /**
-     * Webhook de um conector (`/dolfinhos/inbound/:conector/:empresa`, sem login:
-     * quem confere a origem é o conector, com o segredo da empresa). As
-     * mensagens vão para a fila e a resposta volta pelo mesmo canal.
+     * Repassa uma mensagem que a aplicação recebeu e já conferiu (assinatura
+     * do provedor, empresa). Vai para a fila; a mesma `message.id` entregue de
+     * novo vira um trabalho só. A resposta sai por `inbound.reply`.
+     * `conversation`: uma conversa por contato (padrão, o bot lembra o que já
+     * foi dito) ou uma por mensagem (e-mail, cada um no seu fio).
      */
-    receive(args: { connector: string; tenant: string; request: InboundRequest }): Promise<{ status: number; body?: string }>;
+    receive(args: { tenantId: string | null; channel: string; message: InboundMessage; conversation?: 'contact' | 'message' }): Promise<void>;
   };
   /** Provedor e modelos que a empresa usa (com `models` configurado). */
   models: {
@@ -521,6 +516,15 @@ export interface Dolfinhos<TCtx extends object = ServerContext> {
     record(args: { sessionId: string; name: string; ctx: TCtx }): Promise<EvalCase | null>;
     /** Repete o caso com as regras, ferramentas e operadores de agora. Lança `EvalInputError` se o caso não vale. */
     run(args: { evalCase: unknown; ctx: TCtx }): Promise<EvalReport>;
+  };
+  /**
+   * Conferência de regras (`dolfinhos rules`): o que a aplicação responde hoje
+   * a cada situação, sem executar nada nem chamar a IA. Cada caso é
+   * `{ capability, role?, actorType?, channel?, input? }`; o que faltar vem de
+   * `ctx`. Usa as regras da empresa de `ctx`. Lança `EvalInputError` se o formato não vale.
+   */
+  rules: {
+    check(args: { cases: unknown; ctx: TCtx }): Promise<Array<Omit<PolicyCheck, 'outcome'> & { outcome: PolicyCheck['outcome'] | 'missing' }>>;
   };
   /** Uso e custo de IA da empresa num período. */
   usage: {
@@ -607,44 +611,30 @@ export class CredentialValidationError extends Error {
   }
 }
 
-/** Um conector como a tela vê: campos, situação e os valores (segredos só pelo final). */
-export interface ConnectorView {
+/** Mensagem que chegou por um canal da aplicação (WhatsApp, e-mail…). */
+export interface InboundMessage {
+  /** Id da mensagem no provedor (evita responder duas vezes à mesma entrega). */
   id: string;
-  label: string;
-  description: string;
-  helpUrl?: string;
-  fields: ConnectorField[];
-  /** `off`: nunca configurado; `on`: ligado; `paused`: configurado e desligado. */
-  status: 'off' | 'on' | 'paused';
-  /** Valores salvos; segredos aparecem como `••••1234`. */
-  values: Record<string, string>;
-  /** Ações que o conector dá aos operadores. */
-  actions: Array<{ name: string; title: string }>;
-  /** Recebimento de mensagens, quando o conector recebe. */
-  inbound?: {
-    kind: 'webhook' | 'poll';
-    /** Recebendo agora (ligado, com os dados de receber e, na leitura, com a fila). */
-    active: boolean;
-    /** Caminho do webhook, depois do endereço do Dolfinhos (ex.: `/inbound/whatsapp-cloud/loja-1`). */
-    path: string | null;
-    /** O que copiar para o provedor; `{url}` é o endereço completo do webhook. */
-    steps: Array<{ label: string; value: string }>;
-    note?: string;
-  };
-  updatedAt?: string;
-}
-
-export class ConnectorValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ConnectorValidationError';
-  }
+  /** Quem mandou: telefone com DDI, e-mail, id do contato. A resposta volta para cá. */
+  from: string;
+  contactName?: string;
+  text: string;
+  /** O que a resposta precisa (ex.: assunto e Message-ID do e-mail). Volta inteiro em `reply`. */
+  meta?: Record<string, string>;
 }
 
 export class SettingsValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'SettingsValidationError';
+  }
+}
+
+/** O `serviceContext` da aplicação respondeu por outra empresa: rodar usaria as regras e os dados errados. */
+class ServiceContextError extends Error {
+  constructor(expected: string | null, got: string | null) {
+    super(`Dolfinhos: o serviceContext recebeu a empresa ${JSON.stringify(expected)} e devolveu ${JSON.stringify(got)}. Devolva no ctx o mesmo tenantId que recebeu.`);
+    this.name = 'ServiceContextError';
   }
 }
 
@@ -656,6 +646,20 @@ export class EvalInputError extends Error {
 }
 
 const evalOutcome = z.enum(['ran', 'asked', 'denied', 'invalid', 'missing', 'error', 'rejected']);
+const ruleCasesSchema = z
+  .array(
+    z
+      .object({
+        capability: z.string().min(1).max(80),
+        role: z.string().min(1).max(60).optional(),
+        actorType: z.enum(['user', 'service']).optional(),
+        channel: z.string().min(1).max(40).optional(),
+        input: z.unknown().optional(),
+      })
+      .strict(),
+  )
+  .max(100);
+
 const evalCaseSchema = z.object({
   version: z.literal(1),
   name: z.string().min(1).max(200),
@@ -769,6 +773,10 @@ function seedHistory(history: Array<{ role: string; content: unknown }>, maxLeng
 /** Chave das regras de uma aplicação sem empresas (tenant nulo). */
 export const NO_TENANT = '_';
 const settingsKey = (tenantId: string | null) => tenantId ?? NO_TENANT;
+/** Empresa dentro de uma chave com `:`: codificada, "a" + "b:c" não vira igual a "a:b" + "c". */
+const keyPart = (tenantId: string | null) => encodeURIComponent(tenantId ?? '');
+/** Chave de conversa no limite de tamanho: a comprida termina num hash, porque só cortar juntaria contatos diferentes. */
+const fitKey = async (key: string, max: number) => (key.length <= max ? key : `${key.slice(0, max - 65)}:${await sha256(key)}`);
 
 /**
  * A camada de IA da aplicação. Um objeto por processo, usado em qualquer
@@ -781,9 +789,6 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
   }
   if (pod && !memory) {
     throw new Error('Dolfinhos: configure `memory` para usar `pod`.');
-  }
-  if (config.connectors?.length && !config.credentials) {
-    throw new Error('Dolfinhos: `connectors` guarda os dados no cofre: configure `credentials` também.');
   }
   const requireRuntime = () => {
     if (!pod || !memory) {
@@ -824,7 +829,8 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
 
   const requestSchema = z
     .object({
-      sessionId: z.string().min(1).max(128).optional(),
+      // Igual ao limite de `sessionKey`: senão o pedido de uma conversa de chave longa não poderia ser aprovado.
+      sessionId: z.string().min(1).max(200).optional(),
       message: z.string().max(config.maxMessageLength ?? 8000).optional(),
       approval: z.object({ executionId: z.string().min(1).max(128), approved: z.boolean(), reason: z.string().max(500).optional() }).optional(),
       context: z.record(z.string(), z.unknown()).optional(),
@@ -866,10 +872,10 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     const evalPod = pods[podName ?? 'app'];
     if (!evalPod) throw new EvalInputError(`O pod "${podName}" não existe mais nesta aplicação.`);
     const rules = await tenantRulesOf(tenantId, await tenantSettings(tenantId));
-    return { pod: evalPod, ctx, policies: [config.policies ?? []], ...(rules.length ? { tenantPolicies: rules } : {}) };
+    return { pod: evalPod, ctx: withTenant(ctx, tenantId), policies: [config.policies ?? []], ...(rules.length ? { tenantPolicies: rules } : {}) };
   }
 
-  type Prepared = { ok: true; input: RunRequest; screen: Record<string, unknown>; state: SessionState; claimed: SessionState };
+  type Prepared = { ok: true; input: RunRequest; screen: Record<string, unknown>; state: SessionState; claimed: SessionState; idempotencyScope?: string };
 
   /** Valida, carrega (ou cria) e reserva a sessão. */
   async function prepare(raw: unknown, ctx: TCtx, opts: RunOptions): Promise<Prepared | Failure> {
@@ -935,7 +941,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     // não roda duas vezes (a chamada órfã é fechada com erro na próxima vez).
     try {
       const claimed = await store.save({ ...state, pending: null, runningUntil: new Date(Date.now() + runLeaseMs).toISOString() }, state.version);
-      return { ok: true, input, screen, state, claimed };
+      return { ok: true, input, screen, state, claimed, ...(opts.idempotencyScope ? { idempotencyScope: opts.idempotencyScope } : {}) };
     } catch (error) {
       if (error instanceof SessionConflictError) return fail(409, 'conflict', 'A sessão está sendo usada por outra requisição. Tente de novo.');
       throw error;
@@ -998,11 +1004,11 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
 
   type EventJob = { kind: 'trigger' | 'automation'; id: string; event: string; pod?: string; instruction: string };
 
-  function runEventJob(tenantId: string | null, job: EventJob) {
+  function runEventJob(tenantId: string | null, job: EventJob, jobId?: string) {
     const actor: Actor = { type: 'service', id: `${job.kind}:${job.id}`, tenantId };
     const meta = { event: job.event, [job.kind]: job.id };
     return serviceCtx({ tenantId, actor, channel: 'task', meta }).then((ctx) =>
-      runToResult({ message: job.instruction }, ctx, { source: 'event', meta, ...(job.pod ? { pod: job.pod } : {}) }),
+      runToResult({ message: job.instruction }, ctx, { source: 'event', meta, ...(job.pod ? { pod: job.pod } : {}), ...(jobId ? { idempotencyScope: jobId } : {}) }),
     );
   }
 
@@ -1025,7 +1031,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       // Tentar de novo uma tarefa agendada que falhou costuma repetir o que já foi feito.
       maxAttempts: 1,
       payload: { schedule: schedule.id, cron: schedule.cron, timeZone },
-      key: `schedule:${tenantId ?? ''}:${schedule.id}:${schedule.cron}:${timeZone}:${runAt.toISOString()}`,
+      key: `schedule:${keyPart(tenantId)}:${schedule.id}:${schedule.cron}:${timeZone}:${runAt.toISOString()}`,
     });
   }
 
@@ -1066,21 +1072,20 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
 
   async function runJob(job: Job) {
     if (job.type === 'event') {
-      const result = await runEventJob(job.tenantId, job.payload as unknown as EventJob);
+      const result = await runEventJob(job.tenantId, job.payload as unknown as EventJob, job.id);
       if (result.status === 'failed' && result.error?.code === 'internal_error') throw new Error(result.error.message);
       return;
     }
     if (job.type === 'chat') {
       const p = job.payload as { actor: Actor; channel: string; message: string; sessionKey: string; pod?: string; meta?: Record<string, unknown> };
       const ctx = await serviceCtx({ tenantId: job.tenantId, actor: p.actor, channel: p.channel, meta: p.meta ?? null });
-      await runToResult({ message: p.message }, ctx, { source: 'chat', sessionKey: p.sessionKey, ...(p.pod ? { pod: p.pod } : {}), ...(p.meta ? { meta: p.meta } : {}) });
+      await runToResult({ message: p.message }, ctx, { source: 'chat', sessionKey: p.sessionKey, ...(p.pod ? { pod: p.pod } : {}), ...(p.meta ? { meta: p.meta } : {}), idempotencyScope: job.id });
       return;
     }
     if (job.type === 'schedule') return runScheduleJob(job);
-    if (job.type === 'connector.poll') return runPollJob(job);
     if (job.type === 'inbound') {
-      const p = job.payload as { connector: string; message: InboundMessage };
-      return runInbound(job.tenantId, p.connector, p.message);
+      const p = job.payload as { channel: string; message: InboundMessage; conversation?: 'contact' | 'message' };
+      return runInbound(job.tenantId, p.channel, p.message, p.conversation, job.id);
     }
     const handler = config.jobs?.[job.type];
     if (!handler) throw new Error(`Dolfinhos: nenhum tratamento para o trabalho do tipo "${job.type}".`);
@@ -1277,7 +1282,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       const tenantRules = await tenantRulesOf(state.tenantId, settings);
       const run = runPod({
         pod: podOf(state),
-        ctx,
+        ctx: withTenant(ctx, state.tenantId),
         screen,
         messages: state.messages,
         activeAgentId: state.activeAgentId,
@@ -1287,6 +1292,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         ...(input.message !== undefined ? { message: input.message } : {}),
         ...(input.approval ? { approval: { ...input.approval, ...(decidedBy ? { decidedBy } : {}) } } : {}),
         abortSignal: signal,
+        ...(prepared.idempotencyScope ? { idempotencyScope: prepared.idempotencyScope } : {}),
         ...(config.tracer ? { tracer: config.tracer } : {}),
         policies: [config.policies ?? []],
         ...(tenantRules.length ? { tenantPolicies: tenantRules } : {}),
@@ -1383,7 +1389,10 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
   /** Contexto de um ator de serviço; sem `serviceContext` não há como agir em nome do bot. */
   async function serviceCtx(args: { tenantId: string | null; actor: Actor; channel: string; meta?: Record<string, unknown> | null }) {
     if (!config.serviceContext) throw new Error('Dolfinhos: configure `serviceContext` para usar a caixa de aprovações e os eventos.');
-    return config.serviceContext(args);
+    const ctx = await config.serviceContext(args);
+    const { tenantId } = owner(ctx);
+    if (tenantId !== args.tenantId) throw new ServiceContextError(args.tenantId, tenantId);
+    return ctx;
   }
 
   /** Tira um pedido da caixa sem executar nada, registrando a recusa. */
@@ -1467,134 +1476,48 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
     return true;
   }
 
-  function connectorDefinition(id: string) {
-    const definition = config.connectors?.find((d) => d.id === id);
-    if (!definition) throw new ConnectorValidationError(`Conector desconhecido: "${id}".`);
-    return definition;
-  }
+  const CHANNEL_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+  const text1to = (v: unknown, max: number) => typeof v === 'string' && v.length > 0 && v.length <= max;
 
-  const connectorActions = new Map<string, Array<{ name: string; title: string }>>();
-  function connectorView(definition: ConnectorDefinition<any>, setup: { enabled: boolean; values: ConnectorValues } | null, tenantId: string | null): ConnectorView {
-    if (!connectorActions.has(definition.id)) {
-      connectorActions.set(
-        definition.id,
-        definition.tools(async () => ({})).map((t) => ({ name: t.name, title: t.title ?? t.name })),
-      );
+  async function enqueueInbound(tenantId: string | null, channel: string, message: InboundMessage, conversation?: 'contact' | 'message') {
+    if (!config.queue) {
+      // Sem fila, roda fora do pedido do webhook (que precisa da resposta na hora).
+      void runInbound(tenantId, channel, message, conversation).catch(report);
+      return;
     }
-    const values: Record<string, string> = {};
-    for (const field of definition.fields) {
-      const value = setup?.values[field.name];
-      if (value) values[field.name] = field.secret ? `••••${value.slice(-4)}` : value;
-    }
-    return {
-      id: definition.id,
-      label: definition.label,
-      description: definition.description,
-      ...(definition.helpUrl ? { helpUrl: definition.helpUrl } : {}),
-      fields: definition.fields,
-      status: !setup ? 'off' : setup.enabled ? 'on' : 'paused',
-      values,
-      actions: connectorActions.get(definition.id)!,
-      ...(definition.inbound ? { inbound: inboundView(definition, setup, tenantId) } : {}),
-    };
-  }
-
-  function inboundView(definition: ConnectorDefinition<any>, setup: { enabled: boolean; values: ConnectorValues } | null, tenantId: string | null): NonNullable<ConnectorView['inbound']> {
-    const inbound = definition.inbound!;
-    const kind = inbound.webhook ? 'webhook' : 'poll';
-    const ready = !!setup && (!inbound.active || inbound.active(setup.values));
-    const needsQueue = kind === 'poll' && !config.queue;
-    const noPod = !config.inboundPod;
-    return {
-      kind,
-      active: !!setup?.enabled && ready && !needsQueue && !noPod,
-      path: kind === 'webhook' ? `/inbound/${definition.id}/${encodeURIComponent(tenantId ?? NO_TENANT)}` : null,
-      steps: ready ? inbound.steps(setup!.values) : [],
-      ...(noPod ? { note: 'Só envia: a aplicação não definiu quem atende as mensagens que chegam (inboundPod).' } : needsQueue ? { note: 'Para receber, o servidor precisa da fila (queue).' } : setup && !ready ? { note: 'Só envia: preencha os campos de receber para responder às mensagens que chegam.' } : {}),
-    };
-  }
-
-  /** Próximo minuto cheio: as leituras de uma empresa caem sempre no mesmo horário e a chave da fila evita duplicar. */
-  const nextMinute = () => new Date((Math.floor(Date.now() / 60_000) + 1) * 60_000);
-
-  function enqueuePoll(tenantId: string | null, connector: string, runAt: Date) {
-    return config.queue!.enqueue({
-      type: 'connector.poll',
+    await config.queue.enqueue({
+      type: 'inbound',
       tenantId,
-      runAt,
-      maxAttempts: 1,
-      payload: { connector },
-      key: `poll:${tenantId ?? ''}:${connector}:${runAt.getTime() / 60_000}`,
+      payload: { channel, message: { ...message }, ...(conversation ? { conversation } : {}) },
+      key: `inbound:${keyPart(tenantId)}:${channel}:${message.id}`,
     });
   }
 
-  async function enqueueInbound(tenantId: string | null, connector: string, message: InboundMessage) {
-    if (!config.queue) {
-      // Sem fila, roda fora do pedido do provedor (que precisa da resposta na hora).
-      void runInbound(tenantId, connector, message).catch(report);
-      return;
-    }
-    await config.queue.enqueue({ type: 'inbound', tenantId, payload: { connector, message: { ...message } }, key: `inbound:${tenantId ?? ''}:${connector}:${message.id}` });
-  }
-
-  /** Uma mensagem que chegou: conversa com o bot como o ator de serviço do conector. */
-  async function runInbound(tenantId: string | null, connector: string, message: InboundMessage) {
-    const definition = config.connectors?.find((d) => d.id === connector);
-    const setup = definition?.inbound && config.credentials ? await readConnector(config.credentials.store, tenantId, connector) : null;
-    if (!definition?.inbound || !setup?.enabled || !config.inboundPod) return;
+  /** Uma mensagem que chegou: conversa com o bot como o ator de serviço do canal. */
+  async function runInbound(tenantId: string | null, channel: string, message: InboundMessage, conversation?: 'contact' | 'message', jobId?: string) {
+    if (!config.inbound || !channel) return;
     const { memory: store } = requireRuntime();
-    const contact = `inbound:${connector}:${tenantId ?? NO_TENANT}:${message.from}`.slice(0, 150);
-    let sessionKey = definition.inbound.conversation === 'message' ? `${contact}:${message.id}`.slice(0, 200) : contact;
+    const contact = await fitKey(`inbound:${channel}:${tenantId === null ? NO_TENANT : keyPart(tenantId)}:${message.from}`, 150);
+    const single = await fitKey(`${contact}:${message.id}`, 200);
+    let sessionKey = conversation === 'message' ? single : contact;
     if (sessionKey === contact) {
       // Conversa esperando aprovação: a mensagem nova vai para outra, para não descartar o pedido.
       const current = await store.load(contact);
-      if (current?.pending || (current?.runningUntil && Date.parse(current.runningUntil) > Date.now())) sessionKey = `${contact}:${message.id}`.slice(0, 200);
+      if (current?.pending || (current?.runningUntil && Date.parse(current.runningUntil) > Date.now())) sessionKey = single;
     }
-    const actor: Actor = { type: 'service', id: `conector:${connector}`, tenantId };
-    const meta = { canal: definition.inbound.channel, contato: message.contactName ?? message.from, de: message.from, inbound: { connector, message } };
+    const actor: Actor = { type: 'service', id: `canal:${channel}`, tenantId };
+    const meta = { canal: channel, contato: message.contactName ?? message.from, de: message.from, inbound: { channel, message } };
     const ctx = await serviceCtx({ tenantId, actor, channel: 'bot', meta });
-    await runToResult({ message: message.text.slice(0, 7900) }, ctx, { source: 'chat', sessionKey, pod: config.inboundPod, meta });
-  }
-
-  async function runPollJob(job: Job) {
-    const { connector } = job.payload as { connector: string };
-    const definition = config.connectors?.find((d) => d.id === connector);
-    const setup = definition?.inbound?.poll && config.credentials ? await readConnector(config.credentials.store, job.tenantId, connector) : null;
-    // Desligado ou sem os dados de receber: a série para aqui (volta ao ligar de novo).
-    if (!definition?.inbound?.poll || !setup?.enabled || !config.inboundPod || (definition.inbound.active && !definition.inbound.active(setup.values))) return;
-    await enqueuePoll(job.tenantId, connector, nextMinute());
-    for (const message of await definition.inbound.poll(setup.values)) await enqueueInbound(job.tenantId, connector, message);
+    await runToResult({ message: message.text.slice(0, 7900) }, ctx, { source: 'chat', sessionKey, pod: config.inbound.pod, meta, ...(jobId ? { idempotencyScope: jobId } : {}) });
   }
 
   /** A resposta do bot volta pelo canal de onde veio a mensagem (também depois de uma aprovação). */
   async function deliverInbound(info: RunFinishedInfo<TCtx>) {
-    const inbound = info.meta?.inbound as { connector?: string; message?: InboundMessage } | undefined;
+    const inbound = info.meta?.inbound as { channel?: string; message?: InboundMessage } | undefined;
     const text = info.result.status === 'completed' ? info.result.text.trim() : '';
-    // Só conversas abertas pelo próprio conector: ninguém manda mensagem em nome da empresa pondo `inbound` no meta.
-    if (!inbound?.connector || !inbound.message || !text || info.actor?.type !== 'service' || info.actor.id !== `conector:${inbound.connector}`) return;
-    const definition = config.connectors?.find((d) => d.id === inbound.connector);
-    const setup = definition?.inbound && config.credentials ? await readConnector(config.credentials.store, info.tenantId, inbound.connector) : null;
-    if (!definition?.inbound || !setup?.enabled) return;
-    await definition.inbound.reply(setup.values, inbound.message, text);
-  }
-
-  /** Confere os campos; segredo em branco reaproveita o salvo. */
-  async function connectorValues(tenantId: string | null, definition: ConnectorDefinition<any>, input: unknown): Promise<ConnectorValues> {
-    const raw = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
-    const saved = (await readConnector(config.credentials!.store, tenantId, definition.id))?.values ?? {};
-    const out: ConnectorValues = {};
-    for (const field of definition.fields) {
-      const typed = Object.hasOwn(raw, field.name) && typeof raw[field.name] === 'string' ? (raw[field.name] as string).trim() : '';
-      const value = typed || (field.secret ? (saved[field.name] ?? '') : '');
-      if (value.length > 2000 || /[\u0000-\u001f\u007f]/.test(value)) throw new ConnectorValidationError(`O campo "${field.label}" tem caracteres que não são aceitos.`);
-      if (!value) {
-        if (!field.optional) throw new ConnectorValidationError(`Preencha "${field.label}".`);
-        continue;
-      }
-      if (field.options && !field.options.some((o) => o.value === value)) throw new ConnectorValidationError(`Escolha uma opção em "${field.label}".`);
-      out[field.name] = value;
-    }
-    return out;
+    // Só conversas abertas pelo próprio canal: ninguém manda mensagem em nome da empresa pondo `inbound` no meta.
+    if (!config.inbound || !inbound?.channel || !inbound.message || !text || info.actor?.type !== 'service' || info.actor.id !== `canal:${inbound.channel}`) return;
+    await config.inbound.reply({ tenantId: info.tenantId, channel: inbound.channel, message: inbound.message, text });
   }
 
   /** Troca de chave vai para a auditoria: quem, quando e o final dela, nunca o valor. */
@@ -1611,7 +1534,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         runId: crypto.randomUUID(),
         agentId: 'configuracoes',
         toolCallId: crypto.randomUUID(),
-        capability: name === 'modelos' ? 'modelos_de_ia' : name.startsWith('conector:') ? `conector_${name.slice(9)}` : `chave_de_api_${name}`,
+        capability: name === 'modelos' ? 'modelos_de_ia' : `chave_de_api_${name}`,
         kind,
         risk: 'high',
         input,
@@ -1652,7 +1575,15 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
           capabilities: () => [...toolsByName().values()],
           ...(selector ? { selector } : {}),
           ...(config.policies ? { policies: config.policies } : {}),
-          ...(config.settings ? { settings: config.settings } : {}),
+          settings: {
+            // As mesmas regras do chat, com as restrições aprovadas na memória.
+            async get(key) {
+              const tenantId = key === NO_TENANT ? null : key;
+              const settings = await tenantSettings(tenantId);
+              return { ...settings, rules: await tenantRulesOf(tenantId, settings) };
+            },
+            set: () => Promise.reject(new Error('Dolfinhos: o MCP não altera configurações.')),
+          },
           ...(config.audit ? { audit: config.audit } : {}),
           ...(config.knowledge ? { knowledge: config.knowledge } : {}),
           owner,
@@ -2073,65 +2004,17 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       },
     },
 
-    connectors: {
-      async list(tenantId) {
-        if (!config.connectors?.length) return [];
-        const updated = new Map((await config.credentials!.store.list(tenantId)).map((c) => [c.name, c.updatedAt]));
-        return Promise.all(
-          config.connectors.map(async (d) => {
-            const view = connectorView(d, await readConnector(config.credentials!.store, tenantId, d.id), tenantId);
-            const at = updated.get(connectorKey(d.id));
-            return at ? { ...view, updatedAt: at } : view;
-          }),
-        );
-      },
-      async test(tenantId, id, values) {
-        const definition = connectorDefinition(id);
-        const merged = await connectorValues(tenantId, definition, values);
-        if (!takeAttempt(tenantId, config.credentials!.maxAttempts ?? 10)) throw new ConnectorValidationError('Muitos testes em pouco tempo. Espere alguns minutos e tente de novo.');
-        const checked = await definition.test(merged);
-        return checked === true ? { ok: true as const } : { ok: false as const, message: checked };
-      },
-      async save(tenantId, id, values, actor) {
-        const definition = connectorDefinition(id);
-        const merged = await connectorValues(tenantId, definition, values);
-        if (!takeAttempt(tenantId, config.credentials!.maxAttempts ?? 10)) throw new ConnectorValidationError('Muitos testes em pouco tempo. Espere alguns minutos e tente de novo.');
-        const checked = await definition.test(merged);
-        if (checked !== true) throw new ConnectorValidationError(checked);
-        // Tokens que o servidor gera para o provedor (ex.: verificação do webhook) continuam os mesmos ao editar.
-        const saved = await readConnector(config.credentials!.store, tenantId, id);
-        for (const name of definition.inbound?.generated ?? []) merged[name] = saved?.values[name] ?? Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString('base64url');
-        const setup = { enabled: true, values: merged };
-        await config.credentials!.store.set(tenantId, connectorKey(id), JSON.stringify(setup), actor?.id);
-        await auditCredential(tenantId, actor, connectorKey(id), 'update', { conector: id, situacao: 'ligado' });
-        if (definition.inbound?.poll && config.queue) await enqueuePoll(tenantId, id, nextMinute());
-        return connectorView(definition, setup, tenantId);
-      },
-      async setEnabled(tenantId, id, enabled, actor) {
-        const definition = connectorDefinition(id);
-        const saved = await readConnector(config.credentials!.store, tenantId, id);
-        if (!saved) throw new ConnectorValidationError('Configure o conector antes de ligar.');
-        const setup = { ...saved, enabled };
-        await config.credentials!.store.set(tenantId, connectorKey(id), JSON.stringify(setup), actor?.id);
-        await auditCredential(tenantId, actor, connectorKey(id), 'update', { conector: id, situacao: enabled ? 'ligado' : 'desligado' });
-        if (enabled && definition.inbound?.poll && config.queue) await enqueuePoll(tenantId, id, nextMinute());
-        return connectorView(definition, setup, tenantId);
-      },
-      async remove(tenantId, id, actor) {
-        connectorDefinition(id);
-        await config.credentials!.store.remove(tenantId, connectorKey(id));
-        await auditCredential(tenantId, actor, connectorKey(id), 'delete', { conector: id });
-      },
-      async receive({ connector, tenant, request }) {
-        const tenantId = tenant === NO_TENANT ? null : tenant;
-        const definition = config.connectors?.find((d) => d.id === connector);
-        const webhook = definition?.inbound?.webhook;
-        if (!webhook || tenant.length > 200 || !config.credentials || !config.inboundPod) return { status: 404 };
-        const setup = await readConnector(config.credentials.store, tenantId, connector);
-        if (!setup?.enabled || (definition.inbound!.active && !definition.inbound!.active(setup.values))) return { status: 404 };
-        const out = webhook(request, setup.values);
-        for (const message of out.messages) await enqueueInbound(tenantId, connector, message);
-        return { status: out.status, ...(out.body !== undefined ? { body: out.body } : {}) };
+    inbound: {
+      async receive({ tenantId, channel, message, conversation }) {
+        if (!config.inbound) throw new Error('Dolfinhos: configure `inbound` (pod e reply) para receber mensagens.');
+        if (!CHANNEL_ID.test(channel)) throw new Error(`Canal inválido: "${channel}". Use letras minúsculas, números e "-".`);
+        if (!message || !text1to(message.id, 200) || !text1to(message.from, 200) || typeof message.text !== 'string' || !message.text.trim()) {
+          throw new Error('Mensagem inválida: informe id e from (até 200 caracteres) e um text não vazio.');
+        }
+        if (tenantId !== null && !text1to(tenantId, 200)) throw new Error('Empresa inválida.');
+        const { id, from, text, contactName, meta } = message;
+        const clean: InboundMessage = { id, from, text, ...(typeof contactName === 'string' && contactName ? { contactName: contactName.slice(0, 200) } : {}), ...(meta ? { meta } : {}) };
+        await enqueueInbound(tenantId, channel, clean, conversation === 'message' ? 'message' : undefined);
       },
     },
 
@@ -2210,6 +2093,29 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
       },
     },
 
+    rules: {
+      async check({ cases, ctx }) {
+        const parsed = ruleCasesSchema.safeParse(cases);
+        if (!parsed.success) throw new EvalInputError(`Casos inválidos: ${parsed.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`);
+        const { tenantId } = owner(ctx);
+        const tenantPolicies = await tenantRulesOf(tenantId, await tenantSettings(tenantId));
+        const tools = toolsByName();
+        const { actor, channel } = ctx as { actor?: Actor; channel?: string };
+        return Promise.all(
+          parsed.data.map(async (c) => {
+            const tool = tools.get(c.capability);
+            if (!tool) return { outcome: 'missing' as const };
+            const as = {
+              ...withTenant(ctx, tenantId),
+              channel: c.channel ?? channel,
+              actor: { id: 'conferencia', tenantId, ...actor, type: c.actorType ?? actor?.type ?? 'user', ...(c.role ? { roles: [c.role] } : {}) },
+            } as TCtx;
+            return checkPolicy(tool, { ctx: as, tenantPolicies, ...(config.policies ? { policies: config.policies } : {}), ...(c.input !== undefined ? { input: c.input } : {}) });
+          }),
+        );
+      },
+    },
+
     usage: {
       async summary(query) {
         const empty = { runs: 0, calls: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, cost: 0, unpricedCalls: 0 };
@@ -2256,6 +2162,8 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
         try {
           ctx = await serviceCtx({ tenantId, actor: state.actor!, channel: state.channel ?? 'task', meta: state.meta ?? null });
         } catch (error) {
+          // Erro de configuração: o pedido continua na caixa para depois da correção.
+          if (error instanceof ServiceContextError) throw error;
           // O que o pedido precisava não existe mais (ex.: a conversa foi encerrada): sai da caixa sem rodar.
           report(error);
           return discard(state, decidedBy);
@@ -2293,7 +2201,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
 
       if (config.queue) {
         for (const job of jobs) {
-          await config.queue.enqueue({ type: 'event', tenantId, payload: { ...job }, ...(key ? { key: `event:${tenantId ?? ''}:${event}:${key}:${job.kind}:${job.id}` } : {}) });
+          await config.queue.enqueue({ type: 'event', tenantId, payload: { ...job }, ...(key ? { key: `event:${keyPart(tenantId)}:${event}:${key}:${job.kind}:${job.id}` } : {}) });
         }
         return [];
       }
@@ -2311,7 +2219,7 @@ export function createDolfinhos<TCtx extends object = ServerContext>(config: Dol
 
     async enqueueChat({ key, ...payload }) {
       if (!config.queue) throw new Error('Dolfinhos: configure `queue` para enfileirar mensagens.');
-      const { job, created } = await config.queue.enqueue({ type: 'chat', tenantId: payload.tenantId, payload: { ...payload }, ...(key ? { key: `chat:${payload.tenantId ?? ''}:${key}` } : {}) });
+      const { job, created } = await config.queue.enqueue({ type: 'chat', tenantId: payload.tenantId, payload: { ...payload }, ...(key ? { key: `chat:${keyPart(payload.tenantId)}:${key}` } : {}) });
       return { jobId: job.id, created };
     },
 

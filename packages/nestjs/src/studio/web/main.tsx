@@ -4,6 +4,9 @@ import './page.css';
 import { StrictMode, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Chat } from './Chat.js';
+import { locale, tr } from './lang.js';
+
+document.title = `${tr('AI assistant', 'Assistente de IA')} · ${document.getElementById('root')!.dataset.appName ?? ''}`;
 
 const KEY = 'dolfinhos.token';
 
@@ -58,7 +61,7 @@ function Page({ appName, appUrl, endpoint }: { appName: string; appUrl: string |
 
   const back = appUrl ? (
     <a className="dlf-button dlf-button--primary" href={appUrl}>
-      Voltar para {appName}
+      {tr('Back to', 'Voltar para')} {appName}
     </a>
   ) : null;
 
@@ -66,39 +69,39 @@ function Page({ appName, appUrl, endpoint }: { appName: string; appUrl: string |
     <div className="dlf page">
       <header className="page-header">
         <strong>{appName}</strong>
-        <span className="dlf-muted">Assistente de IA</span>
+        <span className="dlf-muted">{tr('AI assistant', 'Assistente de IA')}</span>
         {state === 'admin' && (
-          <nav className="page-nav" aria-label="Áreas">
+          <nav className="page-nav" aria-label={tr('Areas', 'Áreas')}>
             <button type="button" className="page-nav-link" aria-current={view === 'chat' ? 'page' : undefined} onClick={() => choose('chat')}>
-              Conversar
+              {tr('Chat', 'Conversar')}
             </button>
             <button type="button" className="page-nav-link" aria-current={view === 'admin' ? 'page' : undefined} onClick={() => choose('admin')}>
-              Administração
+              {tr('Administration', 'Administração')}
             </button>
           </nav>
         )}
       </header>
       <main className="page-main">
-        {state === 'loading' && <p className="dlf-muted" role="status">Carregando…</p>}
+        {state === 'loading' && <p className="dlf-muted" role="status">{tr('Loading…', 'Carregando…')}</p>}
         {state === 'expired' && (
           <section className="page-message">
-            <h1>Entre pela aplicação</h1>
-            <p>{token ? 'Sua sessão venceu.' : 'Não encontramos o seu login.'} Abra esta tela pelo menu de {appName} para entrar de novo.</p>
+            <h1>{tr('Sign in from the application', 'Entre pela aplicação')}</h1>
+            <p>{token ? tr('Your session expired.', 'Sua sessão venceu.') : tr('We couldn\'t find your login.', 'Não encontramos o seu login.')} {tr('Open this page from the menu of', 'Abra esta tela pelo menu de')} {appName} {tr('to sign in again.', 'para entrar de novo.')}</p>
             {back}
           </section>
         )}
         {state === 'offline' && (
           <section className="page-message">
-            <h1>Não foi possível carregar</h1>
-            <p>O servidor da IA não respondeu. Tente de novo em alguns instantes.</p>
+            <h1>{tr('Couldn\'t load', 'Não foi possível carregar')}</h1>
+            <p>{tr('The AI server didn\'t answer. Try again in a moment.', 'O servidor da IA não respondeu. Tente de novo em alguns instantes.')}</p>
             <button type="button" className="dlf-button dlf-button--secondary" onClick={() => location.reload()}>
-              Tentar de novo
+              {tr('Try again', 'Tentar de novo')}
             </button>
           </section>
         )}
         {signedIn && (view === 'chat' || state === 'member') && <Chat endpoint={endpoint} headers={headers} fetch={guarded} />}
         {state === 'admin' && view === 'admin' && (
-          <StudioProvider endpoint={endpoint} headers={headers} fetch={guarded}>
+          <StudioProvider endpoint={endpoint} headers={headers} fetch={guarded} locale={locale}>
             <DolfinhosStudio />
           </StudioProvider>
         )}
@@ -118,6 +121,6 @@ window.addEventListener('hashchange', () => {
 const root = document.getElementById('root')!;
 createRoot(root).render(
   <StrictMode>
-    <Page appName={root.dataset.appName || 'a aplicação'} appUrl={root.dataset.appUrl || null} endpoint={root.dataset.endpoint || '/dolfinhos'} />
+    <Page appName={root.dataset.appName || tr('the application', 'a aplicação')} appUrl={root.dataset.appUrl || null} endpoint={root.dataset.endpoint || '/dolfinhos'} />
   </StrictMode>,
 );

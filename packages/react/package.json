@@ -1,6 +1,7 @@
 {
   "name": "@dolfinhos/react",
   "version": "0.6.0",
+  "private": true,
   "description": "Provider e hooks headless do Dolfinhos para React.",
   "license": "MIT",
   "keywords": [
@@ -21,7 +22,9 @@
     "url": "https://github.com/dolfinsis/dolfinhos-toolkit/issues"
   },
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": [
+    "*.css"
+  ],
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -35,7 +38,8 @@
         "types": "./dist/index.d.cts",
         "default": "./dist/index.cjs"
       }
-    }
+    },
+    "./styles.css": "./dist/styles.css"
   },
   "files": [
     "dist"
@@ -62,8 +66,5 @@
   },
   "engines": {
     "node": ">=20"
-  },
-  "publishConfig": {
-    "access": "public"
   }
 }

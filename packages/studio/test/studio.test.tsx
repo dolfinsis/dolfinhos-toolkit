@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { describeCron, DolfinhosStudio, StudioProvider, type ApprovalItem, type BoardTask, type Connector, type MemoryItem, type Operator, type Settings } from '../src/index.js';
+import { describeCron, DolfinhosStudio, StudioProvider, type ApprovalItem, type BoardTask, type MemoryItem, type Operator, type Settings } from '../src/index.js';
 
 afterEach(cleanup);
 
@@ -39,20 +39,6 @@ function fakeServer() {
     op('cobranca', { name: 'Cobrança', role: 'Financeiro', status: 'proposed', reason: 'Segunda via toda semana.', capabilities: [{ tags: ['financeiro'] }] }),
   ];
   let chosen: { provider: string; models: Record<string, string> } | null = null;
-  let connector: Connector = {
-    id: 'whatsapp-cloud',
-    label: 'WhatsApp (API oficial da Meta)',
-    description: 'Envia mensagens pelo número da empresa.',
-    helpUrl: 'https://developers.facebook.com/docs/whatsapp/cloud-api/get-started',
-    fields: [
-      { name: 'phoneNumberId', label: 'Id do número' },
-      { name: 'accessToken', label: 'Token de acesso', secret: true },
-    ],
-    status: 'off',
-    values: {},
-    actions: [{ name: 'whatsapp_enviar', title: 'Enviar WhatsApp' }],
-    inbound: { kind: 'webhook', active: true, path: '/inbound/whatsapp-cloud/t1', steps: [{ label: 'URL de retorno', value: '{url}' }, { label: 'Token de verificação', value: 'verif-123' }] },
-  };
   let memory: MemoryItem[] = [
     {
       id: 'm1',
@@ -123,7 +109,7 @@ function fakeServer() {
     if (path === '/capabilities')
       return json([
         { name: 'cards_remove', title: 'Excluir negócio', description: '', kind: 'delete', risk: 'high', tags: [] },
-        { name: 'tickets_list', title: 'Ver chamados', description: '', kind: 'read', risk: 'low', tags: ['chamados'] },
+        { name: 'tickets_list', title: 'Ver chamados', description: '', kind: 'read', risk: 'low', tags: ['chamados'], reviewed: false },
       ]);
     if (path === '/operators' && method === 'GET') return json(operators);
     if (path === '/operators' && method === 'POST') {
@@ -182,17 +168,6 @@ function fakeServer() {
       key = body.value;
       return json({ name: 'deepseek', last4: key!.slice(-4) });
     }
-    if (path === '/connectors' && method === 'GET') return json([connector]);
-    if (path === '/connectors/whatsapp-cloud/test') return json(body.values.accessToken === 'token-bom-9876' ? { ok: true } : { ok: false, message: 'A Meta recusou o token.' });
-    if (path === '/connectors/whatsapp-cloud' && method === 'PUT') {
-      if (body.values.accessToken !== 'token-bom-9876') return json({ error: { message: 'A Meta recusou o token.' } }, 400);
-      connector = { ...connector, status: 'on', values: { phoneNumberId: body.values.phoneNumberId, accessToken: '••••9876' } };
-      return json(connector);
-    }
-    if (path === '/connectors/whatsapp-cloud/enabled') {
-      connector = { ...connector, status: body.enabled ? 'on' : 'paused' };
-      return json(connector);
-    }
     return json({ error: { message: 'não encontrado' } }, 404);
   });
   return { fetch: fetch as unknown as typeof globalThis.fetch, calls, settings: () => settings, tasks: () => tasks,
@@ -203,7 +178,7 @@ function fakeServer() {
 
 const renderStudio = (server: ReturnType<typeof fakeServer>, props: Parameters<typeof DolfinhosStudio>[0] = {}) =>
   render(
-    <StudioProvider fetch={server.fetch} headers={() => ({ authorization: 'Bearer x' })}>
+    <StudioProvider locale="pt-BR" fetch={server.fetch} headers={() => ({ authorization: 'Bearer x' })}>
       <DolfinhosStudio {...props} />
     </StudioProvider>,
   );
@@ -239,6 +214,7 @@ describe('Dolfinhos Studio', () => {
     const server = fakeServer();
     renderStudio(server, { defaultSection: 'operators' });
     expect(await screen.findByText('Motivo: Segunda via toda semana.')).toBeTruthy();
+    expect((await screen.findByText(/1 ação tem descrição escrita/)).parentElement!.textContent).toContain('Ver chamados.');
     fireEvent.click(screen.getByRole('button', { name: 'Ativar' }));
     expect(await screen.findByText('Cobrança entrou na equipe.')).toBeTruthy();
     expect(server.calls.find((c) => c.method === 'POST')!.body).toMatchObject({ id: 'cobranca', version: 1, status: 'active', capabilities: [{ tags: ['financeiro'] }] });
@@ -368,54 +344,6 @@ describe('Dolfinhos Studio', () => {
     expect(await screen.findByText(/Em uso: DeepSeek \(chave da empresa\)/)).toBeTruthy();
   });
 
-  it('conectores: configura, mostra o erro do teste, liga sem expor o token e desliga', async () => {
-    const server = fakeServer();
-    renderStudio(server, { section: 'connectors' });
-    expect(await screen.findByText('Dá aos operadores: Enviar WhatsApp')).toBeTruthy();
-    expect(screen.getByText('Não configurado')).toBeTruthy();
-    expect(screen.getByText(/Também responde às mensagens que chegam/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Configurar' }));
-    const link = screen.getByRole('link', { name: 'Como conseguir estes dados' });
-    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
-    const ligar = screen.getByRole('button', { name: 'Testar e ligar' }) as HTMLButtonElement;
-    expect(ligar.disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText('Id do número'), { target: { value: '123456789' } });
-    const token = screen.getByLabelText('Token de acesso');
-    expect(token.getAttribute('type')).toBe('password');
-    fireEvent.change(token, { target: { value: 'token-ruim' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Só testar' }));
-    expect(await screen.findByText('A Meta recusou o token.')).toBeTruthy();
-    fireEvent.change(token, { target: { value: 'token-bom-9876' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Só testar' }));
-    expect(await screen.findByText('Funcionou. Já pode ligar.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Testar e ligar' }));
-    expect(await screen.findByText(/Testado e ligado/)).toBeTruthy();
-    expect(screen.getByText('Ligado')).toBeTruthy();
-    expect(document.body.textContent).not.toContain('token-bom');
-
-    // Recebe: o endereço completo do webhook e o token, prontos para copiar.
-    expect(screen.getByText('Recebendo')).toBeTruthy();
-    const url = screen.getByLabelText('URL de retorno') as HTMLInputElement;
-    expect(url.value).toBe(new URL('/dolfinhos/inbound/whatsapp-cloud/t1', window.location.href).href);
-    expect((screen.getByLabelText('Token de verificação') as HTMLInputElement).value).toBe('verif-123');
-    const writeText = vi.fn(async () => {});
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    fireEvent.click(screen.getAllByRole('button', { name: 'Copiar' })[0]!);
-    expect(await screen.findByRole('button', { name: 'Copiado' })).toBeTruthy();
-    expect(writeText).toHaveBeenCalledWith(url.value);
-
-    // Editar de novo: o token salvo não volta; em branco, o servidor mantém.
-    fireEvent.click(screen.getByRole('button', { name: 'Editar' }));
-    expect((screen.getByLabelText('Token de acesso') as HTMLInputElement).value).toBe('');
-    expect(screen.getByText(/Salvo: ••••9876/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
-
-    fireEvent.click(screen.getByRole('button', { name: 'Desligar' }));
-    expect(await screen.findByText(/Desligado. Os dados continuam salvos/)).toBeTruthy();
-    expect(screen.getByText('Só envia')).toBeTruthy();
-    expect(server.calls.find((c) => c.path.endsWith('/enabled'))?.body).toEqual({ enabled: false });
-  });
-
   it('cria uma automação a partir dos eventos da aplicação', async () => {
     const server = fakeServer();
     renderStudio(server, { section: 'automations' });
@@ -456,10 +384,10 @@ describe('Dolfinhos Studio', () => {
     fireEvent.change(within(edit).getByLabelText('Dia da semana'), { target: { value: '5' } });
     fireEvent.click(within(edit).getByRole('button', { name: 'Salvar agenda' }));
     await waitFor(() => expect(server.settings().schedules![0]!.cron).toBe('30 7 * * 5'));
-    expect(describeCron('0 9 * * 0')).toBe('Todo domingo às 9h');
-    expect(describeCron('0 */4 * * *')).toBe('A cada 4 horas');
-    expect(describeCron('0 18 10 * *')).toBe('Todo dia 10 do mês às 18h');
-    expect(describeCron('5 4 * 2 *')).toBe('Agenda personalizada (5 4 * 2 *)');
+    expect(describeCron('0 9 * * 0', 'pt-BR')).toBe('Todo domingo às 9h');
+    expect(describeCron('0 */4 * * *', 'pt-BR')).toBe('A cada 4 horas');
+    expect(describeCron('0 18 10 * *', 'pt-BR')).toBe('Todo dia 10 do mês às 18h');
+    expect(describeCron('5 4 * 2 *', 'pt-BR')).toBe('Agenda personalizada (5 4 * 2 *)');
   });
   it('quadro: a tarefa que o operador devolveu aparece primeiro; passar para um operador manda só o que mudou', async () => {
     const server = fakeServer();
@@ -504,5 +432,18 @@ describe('Dolfinhos Studio', () => {
     server.push('board.changed');
     expect(await screen.findByRole('heading', { name: 'Esperando uma pessoa (2)' })).toBeTruthy();
     expect(server.calls.filter((c) => c.path === '/dolfinhos/board?status=all')).toHaveLength(2);
+  });
+
+  it('sem locale, segue o idioma do navegador: inglês quando não é português', async () => {
+    render(
+      <StudioProvider fetch={fakeServer().fetch}>
+        <DolfinhosStudio section="board" />
+      </StudioProvider>,
+    );
+    expect(screen.getByRole('tab', { name: /Approvals/ })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Waiting for a person (1)' })).toBeTruthy();
+    expect(screen.getByText(/0 of 1 subtasks done/)).toBeTruthy();
+    expect(describeCron('30 7 * * 1')).toBe('Every Monday at 07:30');
+    expect(describeCron('30 7 * * 1', 'pt')).toBe('Toda segunda-feira às 7h30');
   });
 });

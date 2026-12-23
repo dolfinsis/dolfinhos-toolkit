@@ -62,7 +62,7 @@ export async function describeCapabilities(
       const parsed = entrySchema.safeParse(item);
       if (!parsed.success || !batch.some((b) => b.name === parsed.data.name)) continue;
       const { name, ...entry } = parsed.data;
-      out[name] = entry;
+      out[name] = { ...entry, reviewed: false };
     }
   }
   return out;

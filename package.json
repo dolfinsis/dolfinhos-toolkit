@@ -8,14 +8,17 @@
   },
   "scripts": {
     "build": "turbo run build",
+    "build:engine": "node scripts/build-engine.mjs",
     "test": "turbo run test",
     "typecheck": "turbo run typecheck",
     "clean": "turbo run clean",
-    "release:check": "pnpm build && pnpm test && pnpm -r publish --dry-run --no-git-checks",
-    "release": "pnpm build && pnpm test && pnpm -r publish"
+    "test:instalacao": "node scripts/testar-instalacao.mjs",
+    "release:check": "pnpm build && pnpm test && pnpm test:instalacao && pnpm -r publish --dry-run --no-git-checks",
+    "release": "pnpm build && pnpm test && pnpm test:instalacao && pnpm -r publish"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
+    "esbuild": "^0.28.2",
     "tsup": "^9.0.0",
     "turbo": "^2.11.13",
     "typescript": "^6.0.3",

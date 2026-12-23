@@ -91,7 +91,13 @@ export interface DefineDolfinhosOptions<TCtx extends Ctx> extends Omit<Partial<D
   instructions?: string;
   /** Ações próprias, além das rotas descobertas. */
   tools?: DolfinhosTool<TCtx>[];
-  /** Armazenamento. Padrão: tudo em memória (some ao reiniciar). Em produção: `postgresStores(pool)` de `@dolfinhos/db-postgres`. */
+  /**
+   * `auto` (padrão): um assistente só, com todas as ações, e a delegação fica
+   * para os operadores cadastrados ou catálogos com mais de 40 ações.
+   * `always`: toda alteração passa por um especialista criado na hora.
+   */
+  delegation?: 'always' | 'auto';
+  /** Armazenamento. Padrão: tudo em memória (some ao reiniciar). Em produção: `postgresStores(pool)` de `dolfinhos`. */
   stores?: DolfinhosStores;
   /** Papéis que administram a IA (regras, auditoria, operadores). Padrão: `['ADMIN']`. Use `canManage` para outra regra. */
   adminRoles?: string[];
@@ -101,17 +107,17 @@ let warned = false;
 
 /**
  * Configuração completa a partir do essencial: quem é o usuário e qual
- * modelo usar. Monta o assistente (orquestrador com operadores, base de
+ * modelo usar. Monta o assistente (com operadores, base de
  * conhecimento, memória e quadro), as regras padrão e os armazenamentos.
  * Tudo o que o `DolfinhosModule` aceita pode ser passado por cima.
  */
 export function defineDolfinhos<TCtx extends Ctx = Ctx>(options: DefineDolfinhosOptions<TCtx>): DolfinhosModuleOptions<TCtx> {
-  const { model, appName, instructions, tools = [], stores: given, adminRoles = ['ADMIN'], ...rest } = options;
+  const { model, appName, instructions, tools = [], delegation = 'auto', stores: given, adminRoles = ['ADMIN'], ...rest } = options;
   if (!given && !warned) {
     warned = true;
     console.warn(
       '[dolfinhos] Modo de teste: conversas, regras e auditoria ficam em memória e somem ao reiniciar. ' +
-        'Para guardar, passe stores: postgresStores(pool) de @dolfinhos/db-postgres.',
+        'Para guardar, passe stores: postgresStores(pool) de dolfinhos.',
     );
   }
   const stores = given ?? inMemoryStores();
@@ -135,6 +141,7 @@ export function defineDolfinhos<TCtx extends Ctx = Ctx>(options: DefineDolfinhos
           ...processMemoryTools({ store: stores.memoryItems, scopes }),
           ...boardTools({ store: stores.board }),
         ],
+        delegation,
         orchestratorCapabilities: [{ kinds: ['read'] }, { names: ['lembrar'] }],
         model,
         operators: { store: stores.operators, memory: stores.memoryItems, usage: stores.usage },

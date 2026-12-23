@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
+import { useStudio, type StudioLabels, type Text, type Translate } from './api.js';
 
 export const cx = (...c: Array<string | false | null | undefined>) => c.filter(Boolean).join(' ');
 
@@ -70,16 +71,18 @@ export function Badge({ tone = 'neutral', children }: { tone?: 'neutral' | 'acce
   return <span className={cx('dlf-badge', `dlf-badge--${tone}`)}>{children}</span>;
 }
 
-export function Loading({ label = 'Carregando…' }: { label?: string }) {
+export function Loading({ label }: { label?: string }) {
+  const { tr } = useStudio();
   return (
     <p className="dlf-muted dlf-loading" role="status">
-      <span className="dlf-spinner" aria-hidden /> {label}
+      <span className="dlf-spinner" aria-hidden /> {label ?? tr('Loading…', 'Carregando…')}
     </p>
   );
 }
 
 /** Abas acessíveis: setas, Home e End movem o foco entre elas. */
 export function Tabs<T extends string>({ tabs, value, onChange, label }: { tabs: Array<{ id: T; label: string; count?: number }>; value: T; onChange: (id: T) => void; label: string }) {
+  const { tr } = useStudio();
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
   // Em telas estreitas as abas rolam: a selecionada fica sempre à vista.
   useEffect(() => {
@@ -115,7 +118,7 @@ export function Tabs<T extends string>({ tabs, value, onChange, label }: { tabs:
           {!!tab.count && (
             <span className="dlf-tab-count">
               {tab.count}
-              <span className="dlf-sr-only"> pendentes</span>
+              <span className="dlf-sr-only"> {tr('pending', 'pendentes')}</span>
             </span>
           )}
         </button>
@@ -123,6 +126,10 @@ export function Tabs<T extends string>({ tabs, value, onChange, label }: { tabs:
     </div>
   );
 }
+
+const CHANNELS: Record<string, Text> = { app: ['Dashboard', 'Painel'], bot: ['Bot', 'Bot'], task: ['Automation', 'Automação'], api: ['API', 'API'], mcp: ['MCP', 'MCP'] };
+/** Nome do canal: o que a aplicação deu ou o padrão. */
+export const channelLabel = (channel: string, labels: StudioLabels, tr: Translate) => labels.channels?.[channel] ?? (CHANNELS[channel] ? tr(...CHANNELS[channel]) : channel);
 
 export const formatDateTime = (iso: string, locale: string) =>
   new Intl.DateTimeFormat(locale, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));

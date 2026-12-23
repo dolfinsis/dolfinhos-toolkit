@@ -24,7 +24,7 @@ interface Draft {
  * o assistente, com as mesmas regras: o que pede aprovação vai para a caixa.
  */
 export function AutomationsEditor() {
-  const { client } = useStudio();
+  const { client, tr } = useStudio();
   const ids = useId();
   const settings = useResource(() => client.settings(), [client]);
   const events = useResource(() => client.events(), [client]);
@@ -66,7 +66,7 @@ export function AutomationsEditor() {
     const ok = await write(
       (list) => (draft.originalId ? list.map((a) => (a.id === draft.originalId ? automation : a)) : [...list, automation]),
       'form',
-      draft.originalId ? 'Automação atualizada.' : 'Automação criada. Ela roda na próxima vez que o evento acontecer.',
+      draft.originalId ? tr('Automation updated.', 'Automação atualizada.') : tr('Automation created. It runs the next time the event happens.', 'Automação criada. Ela roda na próxima vez que o evento acontecer.'),
     );
     if (ok) setDraft(null);
   }
@@ -76,13 +76,13 @@ export function AutomationsEditor() {
 
   return (
     <Section
-      title="Automações"
-      description="Quando algo acontecer, o assistente faz o que você escrever. Ele age com as mesmas regras: o que pede aprovação espera na caixa de aprovações."
+      title={tr('Automations', 'Automações')}
+      description={tr('When something happens, the assistant does what you write here. It follows the same rules: what needs approval waits in Approvals.', 'Quando algo acontecer, o assistente faz o que você escrever. Ele age com as mesmas regras: o que pede aprovação espera na caixa de aprovações.')}
       actions={
         !draft &&
         !!firstEvent && (
           <Button onClick={() => setDraft({ originalId: null, description: '', event: firstEvent.name, instruction: '', enabled: true })} disabled={!!saving}>
-            Nova automação
+            {tr('New automation', 'Nova automação')}
           </Button>
         )
       }
@@ -90,9 +90,9 @@ export function AutomationsEditor() {
       {message && <Notice tone={message.tone}>{message.text}</Notice>}
       {(settings.error || events.error) && <Notice tone="error">{settings.error ?? events.error}</Notice>}
       {(settings.loading || events.loading) && !settings.data && <Loading />}
-      {events.data && !events.data.length && <Empty title="A aplicação não declarou eventos">Sem eventos, não há quando disparar automações.</Empty>}
+      {events.data && !events.data.length && <Empty title={tr('The application declares no events', 'A aplicação não declarou eventos')}>{tr('Without events, there is nothing to trigger automations.', 'Sem eventos, não há quando disparar automações.')}</Empty>}
       {settings.data && !!events.data?.length && !list.length && !draft && (
-        <Empty title="Nenhuma automação">Ex.: quando um negócio entrar em Proposta, anotar o prazo de envio.</Empty>
+        <Empty title={tr('No automations', 'Nenhuma automação')}>{tr('E.g. when a deal moves to Proposal, write down the deadline for sending it.', 'Ex.: quando um negócio entrar em Proposta, anotar o prazo de envio.')}</Empty>
       )}
       {!!list.length && (
         <ul className="dlf-list">
@@ -101,30 +101,30 @@ export function AutomationsEditor() {
               <div className="dlf-item-row">
                 <div style={{ minWidth: 0 }}>
                   <p className="dlf-item-title">{a.description ?? a.instruction.slice(0, 80)}</p>
-                  <p className="dlf-item-meta">Quando: {eventName(a.event)}</p>
+                  <p className="dlf-item-meta">{tr('When:', 'Quando:')} {eventName(a.event)}</p>
                 </div>
                 <div className="dlf-actions">
-                  {a.enabled === false ? <Badge>Pausada</Badge> : <Badge tone="success">Ativa</Badge>}
+                  {a.enabled === false ? <Badge>{tr('Paused', 'Pausada')}</Badge> : <Badge tone="success">{tr('Active', 'Ativa')}</Badge>}
                   <Button
                     variant="ghost"
                     loading={saving === `toggle:${a.id}`}
                     disabled={!!saving}
-                    onClick={() => write((all) => all.map((x) => (x.id === a.id ? { ...x, enabled: x.enabled === false } : x)), `toggle:${a.id}`, a.enabled === false ? 'Automação ativada.' : 'Automação pausada.')}
+                    onClick={() => write((all) => all.map((x) => (x.id === a.id ? { ...x, enabled: x.enabled === false } : x)), `toggle:${a.id}`, a.enabled === false ? tr('Automation activated.', 'Automação ativada.') : tr('Automation paused.', 'Automação pausada.'))}
                   >
-                    {a.enabled === false ? 'Ativar' : 'Pausar'}
+                    {a.enabled === false ? tr('Activate', 'Ativar') : tr('Pause', 'Pausar')}
                   </Button>
                   <Button variant="ghost" disabled={!!saving} onClick={() => setDraft({ originalId: a.id, description: a.description ?? '', event: a.event, instruction: a.instruction, enabled: a.enabled !== false })}>
-                    Editar
+                    {tr('Edit', 'Editar')}
                   </Button>
                   <Button
                     variant="ghost"
                     loading={saving === `remove:${a.id}`}
                     disabled={!!saving}
                     onClick={() => {
-                      if (window.confirm(`Excluir a automação “${a.description ?? a.id}”?`)) void write((all) => all.filter((x) => x.id !== a.id), `remove:${a.id}`, 'Automação excluída.');
+                      if (window.confirm(tr(`Delete the automation “${a.description ?? a.id}”?`, `Excluir a automação “${a.description ?? a.id}”?`))) void write((all) => all.filter((x) => x.id !== a.id), `remove:${a.id}`, tr('Automation deleted.', 'Automação excluída.'));
                     }}
                   >
-                    Excluir
+                    {tr('Delete', 'Excluir')}
                   </Button>
                 </div>
               </div>
@@ -136,17 +136,17 @@ export function AutomationsEditor() {
       {draft && events.data && (
         <form
           className="dlf-form"
-          aria-label={draft.originalId ? 'Editar automação' : 'Nova automação'}
+          aria-label={draft.originalId ? tr('Edit automation', 'Editar automação') : tr('New automation', 'Nova automação')}
           onSubmit={(e) => {
             e.preventDefault();
             void submit();
           }}
         >
           <div className="dlf-row">
-            <Field label="Nome" htmlFor={`${ids}-nome`} hint="Para achar na lista.">
-              <input id={`${ids}-nome`} className="dlf-input" maxLength={200} autoComplete="off" placeholder="Ex.: Prazo da proposta…" value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
+            <Field label={tr('Name', 'Nome')} htmlFor={`${ids}-nome`} hint={tr('To find it in the list.', 'Para achar na lista.')}>
+              <input id={`${ids}-nome`} className="dlf-input" maxLength={200} autoComplete="off" placeholder={tr('E.g. Proposal deadline…', 'Ex.: Prazo da proposta…')} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
             </Field>
-            <Field label="Quando" htmlFor={`${ids}-evento`}>
+            <Field label={tr('When', 'Quando')} htmlFor={`${ids}-evento`}>
               <select id={`${ids}-evento`} className="dlf-select" value={draft.event} onChange={(e) => setDraft({ ...draft, event: e.target.value })}>
                 {events.data.map((ev) => (
                   <option key={ev.name} value={ev.name}>
@@ -156,7 +156,7 @@ export function AutomationsEditor() {
               </select>
             </Field>
           </div>
-          <Field label="O que fazer" htmlFor={`${ids}-instr`} hint="Escreva como pediria a alguém da equipe. O assistente recebe os dados do evento (número, fase, processo).">
+          <Field label={tr('What to do', 'O que fazer')} htmlFor={`${ids}-instr`} hint={tr('Write it as you would ask someone on the team. The assistant receives the event data (number, stage, process).', 'Escreva como pediria a alguém da equipe. O assistente recebe os dados do evento (número, fase, processo).')}>
             <textarea
               id={`${ids}-instr`}
               className="dlf-textarea"
@@ -164,21 +164,21 @@ export function AutomationsEditor() {
               required
               minLength={5}
               maxLength={2000}
-              placeholder="Ex.: Se a fase for Proposta, anote no negócio: enviar a proposta em até 24h…"
+              placeholder={tr('E.g. If the stage is Proposal, add a note to the deal: send the proposal within 24 hours…', 'Ex.: Se a fase for Proposta, anote no negócio: enviar a proposta em até 24h…')}
               value={draft.instruction}
               onChange={(e) => setDraft({ ...draft, instruction: e.target.value })}
             />
           </Field>
           <label className="dlf-choice">
             <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />
-            <span>Ativa</span>
+            <span>{tr('Active', 'Ativa')}</span>
           </label>
           <div className="dlf-actions">
             <Button type="submit" variant="primary" loading={saving === 'form'} disabled={draft.instruction.trim().length < 5}>
-              {draft.originalId ? 'Salvar automação' : 'Criar automação'}
+              {draft.originalId ? tr('Save automation', 'Salvar automação') : tr('Create automation', 'Criar automação')}
             </Button>
             <Button variant="ghost" onClick={() => setDraft(null)}>
-              Cancelar
+              {tr('Cancel', 'Cancelar')}
             </Button>
           </div>
         </form>

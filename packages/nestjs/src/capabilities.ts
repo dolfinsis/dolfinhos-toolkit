@@ -1,4 +1,4 @@
-import { defineTool, type CapabilityKind, type CapabilityMeta, type DolfinhosTool } from '@dolfinhos/core';
+import { defineTool, pathTarget, type CapabilityKind, type CapabilityMeta, type DolfinhosTool } from '@dolfinhos/core';
 import { z } from 'zod';
 import type { HttpMethod, RouteInfo } from './discovery.js';
 
@@ -15,15 +15,19 @@ export interface CapabilityOverride extends CapabilityMeta {
   description?: string;
   /** Tira a capacidade do catálogo. */
   ignore?: boolean;
+  /** `false`: a IA escreveu e ninguém conferiu. Quem revisa apaga a linha (ou põe `true`). */
+  reviewed?: boolean;
 }
 
 export interface DiscoveredCapability {
   name: string;
   route: RouteInfo;
   tool: DolfinhosTool<NestDolfinhosContext>;
+  /** Presente quando o texto veio da IA e ninguém conferiu. */
+  reviewed?: false;
 }
 
-export type ApiCaller = (ctx: NestDolfinhosContext, method: HttpMethod, path: string, body?: unknown) => Promise<unknown>;
+export type ApiCaller = (ctx: NestDolfinhosContext, method: HttpMethod, path: string, body?: unknown, headers?: Record<string, string>) => Promise<unknown>;
 
 const snake = (text: string) =>
   text
@@ -124,7 +128,7 @@ export function compact(value: unknown, depth = 0): unknown {
 const nameOf = (record: unknown) => {
   const r = record as Record<string, unknown> | null;
   const nested = (r?.contact ?? r?.user) as Record<string, unknown> | undefined;
-  const label = r?.name ?? r?.title ?? r?.label ?? nested?.name;
+  const label = r?.name ?? r?.title ?? r?.label ?? r?.nome ?? r?.titulo ?? nested?.name;
   if (typeof label !== 'string') return undefined;
   return typeof r?.number === 'number' ? `#${r.number} ${label}` : label;
 };
@@ -225,7 +229,11 @@ export function buildCapabilities(routes: RouteInfo[], options: BuildOptions): D
       ...(meta.risk ? { risk: meta.risk } : {}),
       tags: [...new Set([area, ...(meta.tags ?? [])])],
       entity: meta.entity ?? area,
+      ...(meta.rules?.length ? { rules: meta.rules } : {}),
+      ...(meta.effects?.length ? { effects: meta.effects } : {}),
+      ...(meta.examples?.length ? { examples: meta.examples } : {}),
       parameters: inputSchemaOf(route),
+      target: (input: Record<string, unknown>) => pathTarget(route.path, input, meta.entity),
       approvalSummary: async (input: Record<string, unknown>, ctx: NestDolfinhosContext) => {
         const target = lookup ? nameOf(await options.call(ctx, 'GET', requestOf(lookup, input)).catch(() => null)) : undefined;
         const data = (input.dados ?? {}) as Record<string, unknown>;
@@ -235,25 +243,33 @@ export function buildCapabilities(routes: RouteInfo[], options: BuildOptions): D
           .map(([k, v]) => `${k}: ${describeValue(v)}`);
         return [title + (target ? ` "${target}"` : ''), changes.join(' · ')].filter(Boolean).join(' — ');
       },
-      execute: async (input: Record<string, unknown>, ctx: NestDolfinhosContext) =>
-        compact(await options.call(ctx, route.method, requestOf(route, input), route.bodySchema !== undefined ? input.dados : undefined)),
+      execute: async (input: Record<string, unknown>, ctx: NestDolfinhosContext, meta) =>
+        compact(
+          await options.call(
+            ctx,
+            route.method,
+            requestOf(route, input),
+            route.bodySchema !== undefined ? input.dados : undefined,
+            meta.idempotencyKey ? { 'idempotency-key': meta.idempotencyKey } : undefined,
+          ),
+        ),
       });
     } catch (error) {
       // Uma rota problemática não pode derrubar a aplicação: fica de fora, com aviso.
       options.warn?.(`${name} (${route.method} ${route.path}) ficou de fora: ${error instanceof Error ? error.message : String(error)}`);
       continue;
     }
-    result.push({ name, route, tool });
+    result.push({ name, route, tool, ...(meta.reviewed === false ? { reviewed: false as const } : {}) });
   }
   return result;
 }
 
 /** Chama a própria API como o ator do contexto. Erros viram exceção com a mensagem da API. */
 export function createApiCaller(baseUrl: () => string): ApiCaller {
-  return async (ctx, method, path, body) => {
+  return async (ctx, method, path, body, extra) => {
     const res = await fetch(baseUrl() + path, {
       method,
-      headers: { ...ctx.credentials, ...(body !== undefined && { 'content-type': 'application/json' }) },
+      headers: { ...extra, ...ctx.credentials, ...(body !== undefined && { 'content-type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(30_000),
     });

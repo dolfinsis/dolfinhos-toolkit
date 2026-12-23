@@ -1,14 +1,16 @@
 # @dolfinhos/studio
 
+> Parte interna do toolkit: quem usa instala o pacote [`dolfinhos`](../dolfinhos/README.md), que já traz tudo.
+
 Telas prontas de administração do Dolfinhos para React: aprovações de bots e automações, regras do que a IA faz sozinha, automações, base de conhecimento, memória, custos e auditoria. Fala com as rotas `/dolfinhos/*` do backend.
 
 ```bash
-npm install @dolfinhos/studio
+npm install dolfinhos
 ```
 
 ```tsx
-import { DolfinhosStudio, StudioProvider } from '@dolfinhos/studio';
-import '@dolfinhos/studio/styles.css';
+import { DolfinhosStudio, StudioProvider } from 'dolfinhos/studio';
+import 'dolfinhos/studio/styles.css';
 
 <StudioProvider endpoint="/dolfinhos" headers={() => ({ authorization: `Bearer ${token()}` })} navigate={navigate}>
   <DolfinhosStudio />

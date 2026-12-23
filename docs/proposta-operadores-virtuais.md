@@ -73,6 +73,8 @@ interface OperatorDefinition {
 
 ### Fase F: conectores
 
+> **Revisão (21/12/2026):** WhatsApp, e-mail, OAuth2 e busca na internet saíram do toolkit. O Dolfinhos é a camada de IA da aplicação: canais e autenticação são dela. A aplicação envia pelas próprias capacidades e repassa o que recebe com `inbound.receive`; ficam o importador OpenAPI, a descoberta de rotas e o cliente MCP.
+>
 > **Situação (04/12/2026):** implementada em `@dolfinhos/connectors`: cliente MCP, importador OpenAPI, internet (`internet_buscar` e `internet_ler_pagina`, com proteção contra SSRF), WhatsApp (API oficial da Meta e Evolution API, com o contrato `ChannelMessage`) e-mail (SMTP e IMAP, com XOAUTH2 para Gmail e Microsoft 365) e OAuth2 por empresa, com PKCE e renovação automática do token no cofre.
 
 Um contrato único para tudo que fica fora da aplicação:

@@ -40,6 +40,9 @@ export interface ModelUsage {
   operatorId?: string;
 }
 
+/** Natureza da ação, usada pelas políticas (ex.: "toda exclusão pergunta"). */
+export type CapabilityKind = 'read' | 'create' | 'update' | 'delete' | 'action' | 'send';
+
 export type DolfinhosEvent =
   | { type: 'run.started'; sessionId: string; runId: string }
   | {
@@ -53,7 +56,18 @@ export type DolfinhosEvent =
       reason?: string;
     }
   | { type: 'text.delta'; agentId: string; chunk: string }
-  | { type: 'tool.calling'; agentId: string; toolCallId: string; toolName: string; title?: string; args: unknown }
+  | {
+      type: 'tool.calling';
+      agentId: string;
+      toolCallId: string;
+      toolName: string;
+      title?: string;
+      args: unknown;
+      /** Natureza da ação. Ausente nos passos internos do assistente (montar equipe, buscar ações). */
+      kind?: CapabilityKind;
+      /** Item da aplicação que a ação mexe, como `deals:4`. */
+      target?: string;
+    }
   | {
       type: 'tool.approval_required';
       agentId: string;
@@ -64,6 +78,10 @@ export type DolfinhosEvent =
       args: unknown;
       description?: string;
       summary?: string;
+      /** Natureza da ação. Ausente nos passos internos do assistente (montar equipe, buscar ações). */
+      kind?: CapabilityKind;
+      /** Item da aplicação que a ação mexe, como `deals:4`. */
+      target?: string;
     }
   | {
       type: 'tool.result';
@@ -192,6 +210,8 @@ export interface PendingApprovalView {
   args: unknown;
   description?: string;
   summary?: string;
+  kind?: CapabilityKind;
+  target?: string;
 }
 
 export interface ChatState {

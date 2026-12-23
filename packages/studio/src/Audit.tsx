@@ -1,24 +1,16 @@
 import { useEffect, useState } from 'react';
-import { useResource, useStudio, type AuditRecord, type Capability } from './api.js';
-import { Badge, Button, Empty, formatDateTime, Loading, Notice, Section, showValue } from './ui.js';
+import { useResource, useStudio, type AuditRecord, type Capability, type Text } from './api.js';
+import { Badge, Button, channelLabel, Empty, formatDateTime, Loading, Notice, Section, showValue } from './ui.js';
 
-const DECISIONS: Record<AuditRecord['decision'], { label: string; tone: 'neutral' | 'success' | 'warning' | 'danger' }> = {
-  auto: { label: 'Sozinho', tone: 'neutral' },
-  approved: { label: 'Aprovado', tone: 'success' },
-  rejected: { label: 'Recusado', tone: 'warning' },
-  denied: { label: 'Bloqueado', tone: 'danger' },
-  failed: { label: 'Falhou', tone: 'danger' },
+const DECISIONS: Record<AuditRecord['decision'], { label: Text; tone: 'neutral' | 'success' | 'warning' | 'danger' }> = {
+  auto: { label: ['On its own', 'Sozinho'], tone: 'neutral' },
+  approved: { label: ['Approved', 'Aprovado'], tone: 'success' },
+  rejected: { label: ['Rejected', 'Recusado'], tone: 'warning' },
+  denied: { label: ['Blocked', 'Bloqueado'], tone: 'danger' },
+  failed: { label: ['Failed', 'Falhou'], tone: 'danger' },
 };
 
 const PAGE = 50;
-
-const DEFAULT_CHANNELS: Record<string, string> = {
-  app: 'Painel',
-  bot: 'Bot',
-  task: 'Automação',
-  api: 'API',
-  mcp: 'MCP',
-};
 
 /** `encaminhar_atendente` → "Encaminhar atendente", quando a aplicação não dá um título. */
 const humanize = (name: string) => {
@@ -28,7 +20,7 @@ const humanize = (name: string) => {
 
 /** O que o assistente fez ou tentou fazer, quem pediu, quem aprovou e qual regra decidiu. */
 export function AuditLog() {
-  const { client, labels, locale } = useStudio();
+  const { client, labels, locale, tr } = useStudio();
   const [records, setRecords] = useState<AuditRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -56,25 +48,25 @@ export function AuditLog() {
   }, [client]);
 
   const who = (r: AuditRecord) => {
-    const name = r.actor?.name ?? (r.actor?.type === 'service' ? 'Assistente' : r.actor?.id ?? '—');
-    const channel = r.channel ? (labels.channels?.[r.channel] ?? DEFAULT_CHANNELS[r.channel] ?? r.channel) : null;
+    const name = r.actor?.name ?? (r.actor?.type === 'service' ? tr('Assistant', 'Assistente') : r.actor?.id ?? '—');
+    const channel = r.channel ? channelLabel(r.channel, labels, tr) : null;
     return channel && r.channel !== 'app' ? `${name} · ${channel}` : name;
   };
 
   return (
-    <Section title="Auditoria" description="Cada ação que muda dados ou fala com alguém: o que foi pedido, por quem, e quem aprovou.">
+    <Section title={tr('Audit', 'Auditoria')} description={tr('Every action that changes data or contacts someone: what was asked, by whom, and who approved it.', 'Cada ação que muda dados ou fala com alguém: o que foi pedido, por quem, e quem aprovou.')}>
       {error && <Notice tone="error">{error}</Notice>}
       {!records && loading && <Loading />}
-      {records && !records.length && <Empty title="Nada registrado ainda" />}
+      {records && !records.length && <Empty title={tr('Nothing recorded yet', 'Nada registrado ainda')} />}
       {!!records?.length && (
         <div className="dlf-table-wrap">
           <table className="dlf-table">
             <thead>
               <tr>
-                <th scope="col">Quando</th>
-                <th scope="col">Quem</th>
-                <th scope="col">O quê</th>
-                <th scope="col">Decisão</th>
+                <th scope="col">{tr('When', 'Quando')}</th>
+                <th scope="col">{tr('Who', 'Quem')}</th>
+                <th scope="col">{tr('What', 'O quê')}</th>
+                <th scope="col">{tr('Decision', 'Decisão')}</th>
               </tr>
             </thead>
             <tbody>
@@ -96,17 +88,17 @@ export function AuditLog() {
                               </div>
                             ))
                           : null}
-                        <dt>Ação</dt>
+                        <dt>{tr('Action', 'Ação')}</dt>
                         <dd>{r.capability}</dd>
                         {r.rule && (
                           <>
-                            <dt>Regra</dt>
+                            <dt>{tr('Rule', 'Regra')}</dt>
                             <dd>{r.rule}</dd>
                           </>
                         )}
                         {r.error && (
                           <>
-                            <dt>Erro</dt>
+                            <dt>{tr('Error', 'Erro')}</dt>
                             <dd>{r.error}</dd>
                           </>
                         )}
@@ -114,8 +106,8 @@ export function AuditLog() {
                     </details>
                   </td>
                   <td>
-                    <Badge tone={DECISIONS[r.decision].tone}>{DECISIONS[r.decision].label}</Badge>
-                    {r.decidedBy && <p className="dlf-item-meta">por {r.decidedBy.name ?? r.decidedBy.id}</p>}
+                    <Badge tone={DECISIONS[r.decision].tone}>{tr(...DECISIONS[r.decision].label)}</Badge>
+                    {r.decidedBy && <p className="dlf-item-meta">{tr('by', 'por')} {r.decidedBy.name ?? r.decidedBy.id}</p>}
                   </td>
                 </tr>
               ))}
@@ -126,7 +118,7 @@ export function AuditLog() {
       {!!records?.length && !done && (
         <div>
           <Button loading={loading} onClick={() => load(records.at(-1)!.at)}>
-            Carregar mais
+            {tr('Load more', 'Carregar mais')}
           </Button>
         </div>
       )}

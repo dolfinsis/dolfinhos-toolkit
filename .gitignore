@@ -8,3 +8,10 @@ dist
 !.env.example
 coverage
 graphify-out
+# Gerado por scripts/build-engine.mjs
+python/src/dolfinhos/engine
+java/src/main/resources/dolfinhos/engine
+.venv
+__pycache__
+.pytest_cache
+target

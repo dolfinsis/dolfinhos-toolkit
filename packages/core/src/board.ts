@@ -312,6 +312,10 @@ export function boardTools<TCtx extends object>(options: {
       if (!task) return 'Tarefa não encontrada.';
       const status = revisar_em_horas ? 'open' : situacao ? STATUS_NAMES[situacao] : undefined;
       const assignee = checkAssignee(ctx, responsavel);
+      // Reabrir a tarefa de um operador o põe para rodar como serviço, igual a atribuir.
+      if (status === 'open' && (assignee ?? task.assignee)?.type === 'operator' && !canAssign(ctx)) {
+        throw new Error('Você não pode devolver tarefas a operadores nesta conversa. Quem administra faz isso no quadro.');
+      }
       const next = await options.store.update(tenantId, id, {
         ...(status ? { status } : {}),
         ...(assignee ? { assignee } : {}),

@@ -14,7 +14,9 @@ export function scriptedModel(steps: ScriptedStep[], modelId = 'mock') {
   let index = 0;
   return new MockLanguageModelV4({
     modelId,
-    doStream: async () => {
+    doStream: async ({ prompt }) => {
+      // Como os Claude atuais: a conversa precisa terminar numa mensagem do usuário ou num resultado de ferramenta.
+      if (prompt.at(-1)?.role === 'assistant') throw new Error('This model does not support assistant message prefill.');
       const step = steps[index++] ?? { text: '(fim do roteiro)' };
       if (step.error) throw new Error(step.error);
       const chunks: any[] = [{ type: 'stream-start', warnings: [] }];

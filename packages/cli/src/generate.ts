@@ -42,10 +42,9 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
   const log = options.log ?? (() => {});
   const base = options.url.replace(/\/$/, '');
 
-  const listed = (await request(fetchImpl, `${base}/capabilities`, options.token)) as Array<{ name: string }>;
-  const names = listed.map((c) => c.name);
+  const names = await routeCapabilities(fetchImpl, base, options.token);
   const missing = options.all ? names : names.filter((n) => !options.current[n]);
-  log(`${names.length} capacidades na aplicação; ${missing.length} para descrever.`);
+  log(`${names.length} actions in the application; ${missing.length} to describe.`);
 
   const catalog: Catalog = { ...options.current };
   const added: string[] = [];
@@ -53,8 +52,8 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
     const chunk = missing.slice(i, i + 40);
     const described = (await request(fetchImpl, `${base}/capabilities/describe`, options.token, { method: 'POST', body: JSON.stringify({ names: chunk }) })) as Catalog;
     for (const [name, entry] of Object.entries(described)) {
-      // Com --all, só o texto é regerado: tipo, risco, entidade, tags e ignore revisados pelo time continuam valendo.
-      catalog[name] = options.all ? { ...entry, ...pick(options.current[name], ['ignore', 'tags', 'kind', 'risk', 'entity']) } : entry;
+      // Com --all, só o texto é regerado: o que o time revisou (tipo, risco, entidade, tags, ignore, regras, efeitos, exemplos) continua valendo.
+      catalog[name] = options.all ? { ...entry, ...pick(options.current[name], ['ignore', 'tags', 'kind', 'risk', 'entity', 'rules', 'effects', 'examples']) } : entry;
       added.push(name);
     }
     log(`  ${Math.min(i + 40, missing.length)}/${missing.length}`);
@@ -69,6 +68,12 @@ export async function generate(options: GenerateOptions): Promise<GenerateResult
   };
 }
 
+/** Só as ações que vêm de rotas: as escritas no código (`lembrar`, `quadro_ver`, `defineTool`) já têm descrição e não entram no arquivo. */
+async function routeCapabilities(fetchImpl: typeof fetch, base: string, token: string) {
+  const listed = (await request(fetchImpl, `${base}/capabilities`, token)) as Array<{ name: string; http?: string }>;
+  return listed.filter((c) => c.http).map((c) => c.name);
+}
+
 function pick(entry: Entry | undefined, keys: string[]) {
   if (!entry) return {};
   return Object.fromEntries(keys.filter((k) => k in entry).map((k) => [k, entry[k]]));
@@ -79,15 +84,17 @@ export interface CheckResult {
   missing: string[];
   /** Entradas do arquivo que não existem mais na aplicação. */
   obsolete: string[];
+  /** Escritas pela IA e ainda não conferidas (`"reviewed": false` no arquivo). */
+  unreviewed: string[];
 }
 
 /** Para o CI: compara o arquivo com as ações da aplicação, sem chamar a IA nem escrever nada. */
 export async function checkCatalog(options: Pick<GenerateOptions, 'url' | 'token' | 'current' | 'fetch'>): Promise<CheckResult> {
   const base = options.url.replace(/\/$/, '');
-  const listed = (await request(options.fetch ?? fetch, `${base}/capabilities`, options.token)) as Array<{ name: string }>;
-  const names = listed.map((c) => c.name);
+  const names = await routeCapabilities(options.fetch ?? fetch, base, options.token);
   return {
     missing: names.filter((n) => !options.current[n]).sort(),
     obsolete: Object.keys(options.current).filter((n) => !names.includes(n)).sort(),
+    unreviewed: names.filter((n) => options.current[n]?.reviewed === false).sort(),
   };
 }

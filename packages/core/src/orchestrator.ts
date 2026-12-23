@@ -153,7 +153,7 @@ const clipped = (max: number, min = 0) =>
     .min(min)
     .transform((text) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text));
 
-function orchestratorTools(names: Set<string>, titles: Map<string, string>) {
+function orchestratorTools(names: Set<string>, titles: Map<string, string>, direct: boolean) {
   const known = (list: string[]) => list.filter((n) => !names.has(n));
 
   const search = defineTool({
@@ -215,12 +215,13 @@ function orchestratorTools(names: Set<string>, titles: Map<string, string>) {
     risk: 'low',
     requiresApproval: true,
     description:
-      'Mostra ao usuário o plano de um pedido com duas ou mais alterações, para ele aprovar tudo de uma vez. Depois de aprovado, delegue a execução.',
+      'Mostra ao usuário o plano de um pedido com duas ou mais alterações, para ele aprovar tudo de uma vez. ' +
+      (direct ? 'Depois de aprovado, execute as ações.' : 'Depois de aprovado, delegue a execução.'),
     parameters: z
       .object({ resumo: clipped(300).optional(), passos: z.array(stepSchema).min(1).max(15) })
       .superRefine((value, ctx) => {
         const bad = known(value.passos.flatMap((p) => p.capacidades));
-        if (bad.length) ctx.addIssue({ code: 'custom', message: `Ações inexistentes: ${[...new Set(bad)].join(', ')}. Use buscar_capacidades.` });
+        if (bad.length) ctx.addIssue({ code: 'custom', message: `Ações inexistentes: ${[...new Set(bad)].join(', ')}. ${direct ? 'Use os nomes das suas ferramentas.' : 'Use buscar_capacidades.'}` });
       }),
     approvalSummary: ({ resumo, passos }) =>
       [
@@ -310,8 +311,8 @@ function operatorMemory<TCtx extends object>(config: OrchestratorOperators<TCtx>
   });
 }
 
-/** Ações por operador acionado. Acima disso o modelo se perde entre ferramentas. */
-const MAX_OPERATOR_ACTIONS = 40;
+/** Ações por agente (operador acionado ou assistente sem delegação). Acima disso o modelo se perde entre ferramentas. */
+const MAX_AGENT_ACTIONS = 40;
 
 function defaultTenantOf(ctx: object): string | null {
   const c = ctx as ServerContext;
@@ -349,7 +350,7 @@ function operatorTools<TCtx extends object>(config: OrchestratorOperators<TCtx>)
         spawn: {
           name: op.name,
           objective: objetivo,
-          capabilities: allowed.slice(0, MAX_OPERATOR_ACTIONS),
+          capabilities: allowed.slice(0, MAX_AGENT_ACTIONS),
           operatorId: op.id,
           ...(op.limits?.actionsPerRun ? { maxActions: op.limits.actionsPerRun } : {}),
           ...(instructions ? { instructions } : {}),
@@ -371,7 +372,7 @@ function operatorTools<TCtx extends object>(config: OrchestratorOperators<TCtx>)
         funcao: z.string().trim().min(2).max(60).describe('Função curta, ex.: "Cobrança".'),
         descricao: z.string().trim().min(5).max(300).describe('Quando acionar este operador.'),
         persona: z.string().trim().max(1000).optional(),
-        etiquetas: z.array(z.string().trim().min(1).max(80)).max(10).optional().describe('Etiquetas das ações da área (veja em buscar_capacidades).'),
+        etiquetas: z.array(z.string().trim().min(1).max(80)).max(10).optional().describe('Etiquetas das ações da área. Se não souber, informe as ações.'),
         acoes: z.array(z.string().trim().min(1).max(80)).max(20).optional().describe('Nomes de ações específicas.'),
         restricoes: z.array(z.string().trim().min(3).max(300)).max(10).optional(),
         motivo: z.string().trim().min(5).max(500).describe('Por que a equipe precisa dele.'),
@@ -417,7 +418,7 @@ function operatorTools<TCtx extends object>(config: OrchestratorOperators<TCtx>)
 }
 
 /** Identidade do chefe e lista da equipe, para o prompt do orquestrador. */
-async function teamPrompt<TCtx extends object>(config: OrchestratorOperators<TCtx>, tenantId: string | null, ctx: TCtx) {
+async function teamPrompt<TCtx extends object>(config: OrchestratorOperators<TCtx>, tenantId: string | null, ctx: TCtx, direct: boolean) {
   const chief = await ensureChief(config.store, tenantId);
   const team = (await config.store.list(tenantId)).filter((o) => o.status === 'active' && o.id !== CHIEF_OPERATOR_ID);
   return [
@@ -425,7 +426,7 @@ async function teamPrompt<TCtx extends object>(config: OrchestratorOperators<TCt
     operatorInstructions(chief),
     await operatorMemory(config, ctx, chief),
     team.length
-      ? 'Equipe (passe tarefas da área de cada um com acionar_operador; use delegar_tarefa só quando ninguém cobre):\n' +
+      ? `Equipe (passe tarefas da área de cada um com acionar_operador; ${direct ? 'faça você mesmo' : 'use delegar_tarefa só'} quando ninguém cobre):\n` +
         team.map((o) => `- ${o.id}: ${o.name}, ${o.role}${o.description ? `. ${o.description}` : ''}`).join('\n')
       : 'Ainda não há outros operadores. Se um tipo de trabalho se repetir, proponha um com propor_operador.',
   ]
@@ -454,7 +455,13 @@ export interface OrchestratorConfig<TCtx extends object = ServerContext> {
   /** Instruções extras para todo especialista. */
   workerInstructions?: string;
   context?: PodConfig<TCtx>['context'];
-  /** Capacidades que o orquestrador usa direto. Padrão: todas as consultas. */
+  /**
+   * `always` (padrão): toda alteração passa por um especialista criado na hora.
+   * `auto`: um agente só, com todas as ações, enquanto o catálogo tiver até 40;
+   * acima disso, como `always`. Operadores cadastrados são acionados nos dois.
+   */
+  delegation?: 'always' | 'auto';
+  /** Capacidades que o orquestrador usa direto quando delega. Padrão: todas as consultas. */
   orchestratorCapabilities?: CapabilitySelector | CapabilitySelector[];
   /** Tipos que um plano aprovado libera. Padrão: create, update, action. */
   planCovers?: CapabilityKind[];
@@ -463,6 +470,8 @@ export interface OrchestratorConfig<TCtx extends object = ServerContext> {
   /** Especialistas fixos, além dos criados sob demanda (o orquestrador pode transferir para eles). */
   agents?: AgentConfig<TCtx>[];
   maxTurns?: number;
+  /** Veja `PodConfig.approvalTtlMs`. Padrão: 7 dias. */
+  approvalTtlMs?: number;
   maxHistoryMessages?: number;
   /** Veja `PodConfig.keepMainRequest`. Padrão: sim. */
   keepMainRequest?: boolean;
@@ -478,7 +487,8 @@ export interface OrchestratorConfig<TCtx extends object = ServerContext> {
 const ORCHESTRATION_RULES =
   'Você coordena o trabalho dentro da aplicação.\n' +
   '- Perguntas: responda usando as ferramentas de consulta direto.\n' +
-  '- Para mudar alguma coisa: use buscar_capacidades para achar as ações certas (nunca invente nomes de ação).\n' +
+  '- Se a ação que muda já está entre as suas ferramentas, chame-a direto, sem buscar nem delegar.\n' +
+  '- Para mudar outra coisa: use buscar_capacidades para achar as ações certas (nunca invente nomes de ação).\n' +
   '- Pedido com duas ou mais alterações: chame propor_plano com os passos e as ações de cada um, para o usuário aprovar tudo de uma vez. ' +
   'Conte as repetições em "vezes" (ex.: renomear 3 fases = vezes 3). Depois de aprovado, delegue.\n' +
   '- Para executar: chame delegar_tarefa com um objetivo completo (inclua IDs e dados que você já levantou) e as ações necessárias; ' +
@@ -489,7 +499,19 @@ const ORCHESTRATION_RULES =
   '- Se o resultado de concluir_tarefa trouxer "aviso" (nenhuma alteração feita), diga ao usuário que nada mudou e por quê; ' +
   'não apresente como concluído. Você pode delegar de novo com um objetivo mais claro.\n' +
   '- Várias tarefas: pode delegar uma depois da outra; elas rodam em sequência, cada especialista quando o anterior concluir.\n' +
-  '- Exclusões e mensagens para clientes pedem aprovação uma a uma, mesmo dentro de um plano.\n' +
+  '- Exclusões e mensagens para clientes pedem aprovação uma a uma, mesmo dentro de um plano. ' +
+  'Quem pede é a tela, quando você chama a ação: não peça confirmação por texto antes.\n' +
+  '- Se o usuário recusar um plano ou uma ação, não tente de novo: pergunte o que ele prefere.';
+
+const DIRECT_RULES =
+  'Você consulta e altera a aplicação direto, com as suas ferramentas.\n' +
+  '- Busque IDs com as consultas antes de alterar; nunca invente dados.\n' +
+  '- Uma alteração: chame a ação direto. A aprovação, quando for preciso, aparece para o usuário na tela.\n' +
+  '- Pedido com duas ou mais alterações: chame propor_plano com os passos e as ações de cada um, para o usuário aprovar tudo de uma vez. ' +
+  'Conte as repetições em "vezes" (ex.: renomear 3 fases = vezes 3). Depois de aprovado, execute.\n' +
+  '- Exclusões e mensagens para clientes pedem aprovação uma a uma, mesmo dentro de um plano. ' +
+  'Quem pede é a tela, quando você chama a ação: não peça confirmação por texto antes.\n' +
+  '- Só diga que alterou algo se a ação respondeu com sucesso. Nada roda em segundo plano: não prometa fazer depois.\n' +
   '- Se o usuário recusar um plano ou uma ação, não tente de novo: pergunte o que ele prefere.';
 
 /**
@@ -498,7 +520,8 @@ const ORCHESTRATION_RULES =
  */
 export function createOrchestrator<TCtx extends object = ServerContext>(config: OrchestratorConfig<TCtx>): Pod<TCtx> {
   const titles = new Map(config.capabilities.map((c) => [c.name, c.title ?? c.name]));
-  const meta = orchestratorTools(new Set(config.capabilities.map((c) => c.name)), titles);
+  const direct = config.delegation === 'auto' && config.capabilities.length <= MAX_AGENT_ACTIONS;
+  const meta = orchestratorTools(new Set(config.capabilities.map((c) => c.name)), titles, direct);
   const team = config.operators ? operatorTools(config.operators) : undefined;
   const orchestrator: AgentConfig<TCtx> = {
     id: 'orquestrador',
@@ -508,11 +531,16 @@ export function createOrchestrator<TCtx extends object = ServerContext>(config: 
     ...(config.settings ? { settings: config.settings } : {}),
     systemPrompt: async (args: PromptArgs<TCtx>) => {
       const own = typeof config.systemPrompt === 'function' ? await config.systemPrompt(args) : config.systemPrompt;
-      const identity = team ? await teamPrompt(config.operators!, team.tenantOf(args.ctx), args.ctx) : undefined;
-      return [ORCHESTRATION_RULES, identity, own].filter(Boolean).join('\n\n');
+      const identity = team ? await teamPrompt(config.operators!, team.tenantOf(args.ctx), args.ctx, direct) : undefined;
+      return [direct ? DIRECT_RULES : ORCHESTRATION_RULES, identity, own].filter(Boolean).join('\n\n');
     },
-    tools: [meta.search, meta.delegate, meta.plan, ...(team ? [team.call, team.propose] : [])] as DolfinhosTool<TCtx>[],
-    capabilities: config.orchestratorCapabilities ?? { kinds: ['read'] },
+    tools: [
+      ...(direct ? [] : [meta.search, meta.delegate]),
+      meta.plan,
+      ...(team ? [team.call, team.propose] : []),
+      ...(direct ? config.capabilities : []),
+    ] as DolfinhosTool<TCtx>[],
+    ...(direct ? {} : { capabilities: config.orchestratorCapabilities ?? { kinds: ['read'] } }),
     ...(config.agents?.length ? { handoffs: config.agents.map((a) => a.id) } : {}),
   };
 
@@ -522,6 +550,7 @@ export function createOrchestrator<TCtx extends object = ServerContext>(config: 
     capabilities: config.capabilities,
     agents: [orchestrator, ...(config.agents ?? [])],
     maxTurns: config.maxTurns ?? 20,
+    ...(config.approvalTtlMs !== undefined ? { approvalTtlMs: config.approvalTtlMs } : {}),
     ...(config.maxHistoryMessages ? { maxHistoryMessages: config.maxHistoryMessages } : {}),
     ...(config.keepMainRequest === false ? { keepMainRequest: false } : {}),
     ...(config.instructions ? { instructions: config.instructions } : {}),

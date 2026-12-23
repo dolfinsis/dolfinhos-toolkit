@@ -40,14 +40,19 @@ const schema = z
     AI_PROVIDER: z.enum(['deepseek', 'anthropic', 'openai']).optional(),
     AI_API_KEY: z.string().min(1).optional(),
     AI_MODEL: z.string().min(1).optional(),
+    /** Só os pacotes Python e Java usam: liga o modo embutido. */
+    DOLFINHOS_EMBEDDED_SECRET: z.string().min(32).optional(),
     DOLFINHOS_SECRET: z.string().min(32, 'DOLFINHOS_SECRET precisa de pelo menos 32 caracteres (openssl rand -base64 32).').optional(),
   });
+
+/** No modo embutido, a aplicação entrega o OpenAPI pela entrada padrão e o banco é opcional. */
+const embeddedSchema = schema.partial({ DATABASE_URL: true, APP_OPENAPI_URL: true }).required({ APP_BASE_URL: true });
 
 /** Combinações que dependem de mais de uma variável (conferidas mesmo se outras faltarem). */
 function crossCheck(env: Record<string, string | undefined>) {
   const problems: string[] = [];
   const auth = [env.AUTH_JWT_SECRET, env.AUTH_JWKS_URL, env.AUTH_INTROSPECT_URL].filter(Boolean).length;
-  if (auth !== 1) problems.push('Configure um (e só um) jeito de identificar o usuário: AUTH_JWT_SECRET, AUTH_JWKS_URL ou AUTH_INTROSPECT_URL.');
+  if (!env.DOLFINHOS_EMBEDDED_SECRET && auth !== 1) problems.push('Configure um (e só um) jeito de identificar o usuário: AUTH_JWT_SECRET, AUTH_JWKS_URL ou AUTH_INTROSPECT_URL.');
   const platform = [env.AI_PROVIDER, env.AI_API_KEY, env.AI_MODEL].filter(Boolean).length;
   if (platform && platform !== 3) problems.push('Para a chave da plataforma, informe AI_PROVIDER, AI_API_KEY e AI_MODEL juntos.');
   if (!platform && !env.DOLFINHOS_SECRET) {
@@ -57,7 +62,8 @@ function crossCheck(env: Record<string, string | undefined>) {
 }
 
 export interface StandaloneConfig {
-  databaseUrl: string;
+  /** `null` só no modo embutido: tudo em memória. */
+  databaseUrl: string | null;
   port: number;
   app: {
     openapiUrl: string;
@@ -78,16 +84,16 @@ export interface StandaloneConfig {
 
 /** Lê e confere o ambiente. Lança um erro com tudo o que falta, de uma vez. */
 export function readConfig(env: Record<string, string | undefined> = process.env): StandaloneConfig {
-  const parsed = schema.safeParse(env);
+  const parsed = (env.DOLFINHOS_EMBEDDED_SECRET ? embeddedSchema : schema).safeParse(env);
   const problems = [...(parsed.success ? [] : parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`)), ...crossCheck(env)];
   if (!parsed.success || problems.length) throw new Error(`Configuração do Dolfinhos incompleta:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
   const e = parsed.data;
-  const claims = { user: e.AUTH_CLAIM_USER, tenant: e.AUTH_CLAIM_TENANT, roles: e.AUTH_CLAIM_ROLES };
+  const claims = { user: e.AUTH_CLAIM_USER, tenant: e.AUTH_CLAIM_TENANT, roles: e.AUTH_CLAIM_ROLES, ...(env.AUTH_CLAIM_TENANT ? { requireTenant: true } : {}) };
   return {
-    databaseUrl: e.DATABASE_URL,
-    port: e.PORT,
+    databaseUrl: e.DATABASE_URL ?? null,
+    port: e.DOLFINHOS_EMBEDDED_SECRET ? 0 : e.PORT,
     app: {
-      openapiUrl: e.APP_OPENAPI_URL,
+      openapiUrl: e.APP_OPENAPI_URL ?? e.APP_BASE_URL!,
       ...(e.APP_BASE_URL ? { baseUrl: e.APP_BASE_URL } : {}),
       ...(e.APP_SERVICE_TOKEN ? { serviceToken: e.APP_SERVICE_TOKEN } : {}),
       tenantHeader: e.APP_TENANT_HEADER.toLowerCase(),
@@ -95,7 +101,9 @@ export function readConfig(env: Record<string, string | undefined> = process.env
       readOnly: e.APP_READ_ONLY,
       ...(e.APP_DESCRIPTION ? { description: e.APP_DESCRIPTION } : {}),
     },
-    auth: e.AUTH_INTROSPECT_URL
+    auth: e.DOLFINHOS_EMBEDDED_SECRET
+      ? { kind: 'embedded', secret: e.DOLFINHOS_EMBEDDED_SECRET }
+      : e.AUTH_INTROSPECT_URL
       ? { kind: 'introspect', url: e.AUTH_INTROSPECT_URL, claims }
       : {
           kind: 'jwt',

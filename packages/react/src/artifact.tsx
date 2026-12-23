@@ -6,7 +6,7 @@ const SERIES = ['var(--dlf-series-1, #2563eb)', 'var(--dlf-series-2, #c2410c)', 
 
 export function formatArtifactValue(value: ArtifactValue, column: ArtifactColumn, locale = 'pt-BR') {
   if (value === null || value === '') return '—';
-  if (typeof value === 'boolean') return value ? 'Sim' : 'Não';
+  if (typeof value === 'boolean') return /^pt\b/i.test(locale) ? (value ? 'Sim' : 'Não') : value ? 'Yes' : 'No';
   switch (column.type) {
     case 'money':
       return typeof value === 'number' ? new Intl.NumberFormat(locale, { style: 'currency', currency: column.currency ?? 'BRL' }).format(value) : String(value);
@@ -200,7 +200,7 @@ export function ArtifactView({ artifact, locale = 'pt-BR', className }: { artifa
         <>
           <Chart artifact={artifact} locale={locale} width={width} />
           <details>
-            <summary>Ver os dados ({artifact.rows.length})</summary>
+            <summary>{/^pt\b/i.test(locale) ? 'Ver os dados' : 'See the data'} ({artifact.rows.length})</summary>
             <ArtifactTable artifact={artifact} locale={locale} />
           </details>
         </>

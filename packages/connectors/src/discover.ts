@@ -33,6 +33,10 @@ export interface RouteOverride {
   risk?: RiskLevel;
   /** Esconde a rota da IA. */
   ignore?: boolean;
+  /** Contexto de negócio que o modelo lê (vai no `x-dolfinhos`). */
+  rules?: string[];
+  effects?: string[];
+  examples?: string[];
 }
 
 export interface OpenApiFromRoutesOptions {
@@ -100,7 +104,13 @@ export function openApiFromRoutes(routes: DiscoveredRoute[], options: OpenApiFro
     const summary = override.summary ?? route.summary;
     const description = override.description ?? route.description;
     const tags = override.tags ?? route.tags;
-    const extension = { ...(override.kind ? { kind: override.kind } : {}), ...(override.risk ? { risk: override.risk } : {}) };
+    const extension = {
+      ...(override.kind ? { kind: override.kind } : {}),
+      ...(override.risk ? { risk: override.risk } : {}),
+      ...(override.rules?.length ? { rules: override.rules } : {}),
+      ...(override.effects?.length ? { effects: override.effects } : {}),
+      ...(override.examples?.length ? { examples: override.examples } : {}),
+    };
     (paths[path.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, '{$1}')] ??= {})[route.method] = {
       operationId: operationId(route.method, path),
       ...(summary ? { summary } : {}),

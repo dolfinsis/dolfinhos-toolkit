@@ -1,5 +1,6 @@
+import type { CapabilityKind } from './protocol.js';
 import * as zod from 'zod';
-import { jsonSchema, type FlexibleSchema } from 'ai';
+import { asSchema, jsonSchema, type FlexibleSchema } from 'ai';
 import type { z } from 'zod';
 import type { CatalogEntry } from './orchestrator.js';
 import type { Actor, Channel } from './policy.js';
@@ -31,10 +32,15 @@ export interface ToolCallMeta {
   abortSignal?: AbortSignal;
   /** Capacidades que este contexto pode usar (as que a política não nega). */
   catalog?: () => Promise<CatalogEntry[]>;
+  /**
+   * Só em ações (não leituras): igual nas novas tentativas de um mesmo trabalho
+   * para a mesma ação com a mesma entrada. Mande como `Idempotency-Key` para a
+   * aplicação não repetir o efeito.
+   */
+  idempotencyKey?: string;
 }
 
-/** Natureza da ação, usada pelas políticas (ex.: "toda exclusão pergunta"). */
-export type CapabilityKind = 'read' | 'create' | 'update' | 'delete' | 'action' | 'send';
+export type { CapabilityKind } from './protocol.js';
 export type RiskLevel = 'low' | 'medium' | 'high';
 
 /** Metadados que as políticas leem. */
@@ -52,6 +58,18 @@ export interface CapabilityMeta {
   internal?: boolean;
   /** Entidade principal afetada ("card", "contact"). */
   entity?: string;
+  /** Regras de negócio e pré-condições ("só antes de faturar"). O modelo lê; quem garante é a aplicação. */
+  rules?: string[];
+  /** O que muda além do óbvio ("baixa o estoque", "avisa o financeiro"). */
+  effects?: string[];
+  /** Pedidos típicos em que esta ação é a certa ("cancelar o pedido 123"). */
+  examples?: string[];
+}
+
+/** Texto que o modelo e os clientes MCP leem: a descrição mais o contexto de negócio declarado. */
+export function capabilityDescription(tool: Pick<CapabilityMeta, 'rules' | 'effects' | 'examples'> & { description: string }): string {
+  const section = (label: string, items?: string[]) => (items?.length ? `\n${label}:\n${items.map((i) => `- ${i}`).join('\n')}` : '');
+  return tool.description + section('Regras', tool.rules) + section('Efeitos', tool.effects) + section('Exemplos', tool.examples);
 }
 
 export interface ToolDefinition<TParams extends z.ZodType, TOutput, TCtx extends object> extends CapabilityMeta {
@@ -71,6 +89,8 @@ export interface ToolDefinition<TParams extends z.ZodType, TOutput, TCtx extends
    * para Fechamento"). Roda no servidor, então pode consultar nomes no banco.
    */
   approvalSummary?: (input: z.infer<TParams>, ctx: TCtx) => string | Promise<string>;
+  /** Item que a ação mexe, como `deals:4`: a tela usa para mostrar onde. Padrão: `entity` e o `id` da entrada. */
+  target?: (input: z.infer<TParams>) => string | undefined;
   /** Se retornar false, a tool nem é exposta ao modelo nesta requisição. */
   canExecute?(ctx: TCtx): boolean | Promise<boolean>;
   execute(input: z.infer<TParams>, ctx: TCtx, meta: ToolCallMeta): TOutput | Promise<TOutput>;
@@ -84,6 +104,7 @@ export interface DolfinhosTool<TCtx extends object = ServerContext> extends Capa
   parameters: z.ZodType;
   requiresApproval?: boolean | ((input: any, ctx: TCtx) => boolean | Promise<boolean>);
   approvalSummary?: (input: any, ctx: TCtx) => string | Promise<string>;
+  target?: (input: any) => string | undefined;
   canExecute?(ctx: TCtx): boolean | Promise<boolean>;
   execute(input: any, ctx: TCtx, meta: ToolCallMeta): unknown;
 }
@@ -104,6 +125,27 @@ export function defineTool<TParams extends z.ZodType, TOutput, TCtx extends obje
   return { type: 'dolfinhos.tool', ...definition };
 }
 
+/** `/api/deals/:id/move` com id 4 mexe em `deals:4`; `/deals`, em `deals`. Aceita `:id` e `{id}`. */
+export function pathTarget(path: string, input: Record<string, unknown>, entity?: string): string | undefined {
+  const parts = path.split('/').filter(Boolean);
+  const at = parts.findIndex((part) => /^[:{]/.test(part));
+  const resource = entity ?? parts[at === -1 ? parts.length - 1 : at - 1];
+  const id = at === -1 ? undefined : input[parts[at]!.match(/\w+/)?.[0] ?? ''];
+  return resource && id !== undefined ? `${resource}:${String(id)}` : resource;
+}
+
+/** O que a tela precisa para mostrar a ação. As ferramentas internas ficam sem `kind`: não mexem na aplicação. */
+export function screenInfo(tool: DolfinhosTool<any>, input: any): { kind?: CapabilityKind; target?: string } {
+  if (tool.internal) return {};
+  let target = tool.entity && (input?.id === undefined ? tool.entity : `${tool.entity}:${String(input.id)}`);
+  try {
+    if (tool.target) target = tool.target(input);
+  } catch {
+    // É só para a tela: uma função que falha não pode impedir a ação.
+  }
+  return { kind: tool.kind ?? 'action', ...(target ? { target } : {}) };
+}
+
 export const HANDOFF_PREFIX = 'transfer_to_';
 
 const toJSONSchema = (zod as { toJSONSchema?: (schema: unknown, options: object) => object }).toJSONSchema;
@@ -113,20 +155,21 @@ const toJSONSchema = (zod as { toJSONSchema?: (schema: unknown, options: object)
  * objeto aceito por clientes MCP (`{ type: 'object', properties: ... }`).
  */
 export function toolJsonSchema(schema: z.ZodType): Record<string, unknown> {
-  if (toJSONSchema) {
-    try {
-      const generated = toJSONSchema(schema, { io: 'input', unrepresentable: 'any', target: 'draft-7' }) as Record<string, unknown>;
-      if (generated && typeof generated === 'object' && generated.type === 'object') {
-        const { $schema: _s, ...rest } = generated;
-        return { properties: {}, ...rest };
-      }
-      if (generated && typeof generated === 'object') {
-        const { $schema: _s, ...rest } = generated;
-        return { type: 'object', properties: {}, ...rest };
-      }
-    } catch {
-      // cai no fallback seguro abaixo
+  try {
+    // Schema do zod 3 (o da aplicação pode ser outro que o do Dolfinhos): o AI SDK converte.
+    const generated = (
+      toJSONSchema && '_zod' in schema ? toJSONSchema(schema, { io: 'input', unrepresentable: 'any', target: 'draft-7' }) : asSchema(schema as FlexibleSchema<unknown>).jsonSchema
+    ) as Record<string, unknown>;
+    if (generated && typeof generated === 'object' && generated.type === 'object') {
+      const { $schema: _s, ...rest } = generated;
+      return { properties: {}, ...rest };
     }
+    if (generated && typeof generated === 'object') {
+      const { $schema: _s, ...rest } = generated;
+      return { type: 'object', properties: {}, ...rest };
+    }
+  } catch {
+    // cai no fallback seguro abaixo
   }
   return { type: 'object', properties: {} };
 }

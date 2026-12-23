@@ -1,4 +1,5 @@
 import {
+  capabilityDescription,
   capabilityInfo,
   decideWithTenant,
   DEFAULT_POLICIES,
@@ -218,6 +219,15 @@ function defaultTenantOf(ctx: object): string | null {
   return id == null ? null : String(id);
 }
 
+/**
+ * As ferramentas de memória e do quadro leem a empresa em `ctx.tenantId` ou
+ * `ctx.actor.tenantId`. Com um `owner` que a tira de outro campo, sem isto
+ * elas gravariam os dados de todas as empresas juntos, em "sem empresa".
+ */
+export function withTenant<TCtx extends object>(ctx: TCtx, tenantId: string | null): TCtx {
+  return tenantId !== null && defaultTenantOf(ctx) === null ? { ...ctx, tenantId } : ctx;
+}
+
 function withMcpChannel<TCtx extends object>(ctx: TCtx): TCtx {
   return { ...ctx, channel: 'mcp' } as TCtx;
 }
@@ -255,7 +265,7 @@ function toDescriptor<TCtx extends object>(tool: DolfinhosTool<TCtx>): McpToolDe
   return {
     name: tool.name,
     ...(tool.title ? { title: tool.title } : {}),
-    description: tool.description,
+    description: capabilityDescription(tool),
     inputSchema: toolJsonSchema(tool.parameters),
     annotations: {
       ...(tool.title ? { title: tool.title } : {}),
@@ -521,8 +531,9 @@ export function createMcpServer<TCtx extends object = ServerContext>(config: Mcp
   }
 
   async function callToolFor(args: { name: string; arguments?: unknown; ctx: TCtx; signal?: AbortSignal }): Promise<McpToolCallResult> {
-    const mcpCtx = withMcpChannel(args.ctx);
+    let mcpCtx = withMcpChannel(args.ctx);
     const tenantId = tenantOf(mcpCtx);
+    mcpCtx = withTenant(mcpCtx, tenantId);
     const settings = await loadSettings(tenantId);
 
     if (mode === 'catalog') {

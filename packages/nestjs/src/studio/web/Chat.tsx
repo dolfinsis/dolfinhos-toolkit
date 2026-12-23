@@ -1,15 +1,16 @@
 import { ArtifactView, DolfinhosProvider, useDolfinhos, type TranscriptMessage, type TranscriptToolCall } from '@dolfinhos/react';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { locale, tr } from './lang.js';
 
 const SESSION_KEY = 'dolfinhos.studio.session';
 
 const TOOL_STATUS: Record<string, string> = {
-  queued: 'na fila',
-  running: 'rodando',
-  awaiting_approval: 'esperando aprovação',
-  success: 'feito',
-  error: 'falhou',
-  rejected: 'recusada',
+  queued: tr('queued', 'na fila'),
+  running: tr('running', 'rodando'),
+  awaiting_approval: tr('waiting for approval', 'esperando aprovação'),
+  success: tr('done', 'feito'),
+  error: tr('failed', 'falhou'),
+  rejected: tr('rejected', 'recusada'),
 };
 
 /** Conversa de teste com o assistente, com as mesmas regras e aprovações do painel da aplicação. */
@@ -56,9 +57,9 @@ function Conversation() {
   };
 
   return (
-    <section className="chat" aria-label="Conversa com o assistente">
+    <section className="chat" aria-label={tr('Conversation with the assistant', 'Conversa com o assistente')}>
       <div className="chat-head">
-        <p className="dlf-muted">Teste o assistente como qualquer pessoa da equipe: ele segue as mesmas regras e pede as mesmas aprovações.</p>
+        <p className="dlf-muted">{tr('Try the assistant like anyone on the team: it follows the same rules and asks for the same approvals.', 'Teste o assistente como qualquer pessoa da equipe: ele segue as mesmas regras e pede as mesmas aprovações.')}</p>
         {chat.messages.length > 0 && (
           <button
             type="button"
@@ -69,17 +70,17 @@ function Conversation() {
               input.current?.focus();
             }}
           >
-            Nova conversa
+            {tr('New conversation', 'Nova conversa')}
           </button>
         )}
       </div>
 
       <div className="chat-log" aria-live="polite" aria-busy={busy}>
-        {chat.isLoadingHistory && <p className="dlf-muted" role="status">Carregando a conversa…</p>}
+        {chat.isLoadingHistory && <p className="dlf-muted" role="status">{tr('Loading the conversation…', 'Carregando a conversa…')}</p>}
         {!chat.isLoadingHistory && chat.messages.length === 0 && (
           <div className="dlf-empty">
-            <p className="dlf-empty-title">Peça algo que a aplicação faz</p>
-            <p className="dlf-muted">Ex.: “quais são os 5 clientes mais recentes?” ou “crie uma tarefa para amanhã”. Consultas rodam direto; alterações pedem a sua aprovação.</p>
+            <p className="dlf-empty-title">{tr('Ask for something the application does', 'Peça algo que a aplicação faz')}</p>
+            <p className="dlf-muted">{tr('E.g. “who are the 5 most recent customers?” or “create a task for tomorrow”. Reads run right away; changes ask for your approval.', 'Ex.: “quais são os 5 clientes mais recentes?” ou “crie uma tarefa para amanhã”. Consultas rodam direto; alterações pedem a sua aprovação.')}</p>
           </div>
         )}
         {chat.messages.map((m) => (
@@ -87,12 +88,12 @@ function Conversation() {
         ))}
         {busy && (
           <p className="dlf-muted chat-thinking" role="status">
-            {chat.activeAgent?.name ?? 'Assistente'} está trabalhando…
+            {chat.activeAgent?.name ?? tr('Assistant', 'Assistente')} {tr('is working…', 'está trabalhando…')}
           </p>
         )}
         {chat.pendingApproval && (
-          <div className="chat-approval" role="group" aria-label="Aprovação pendente">
-            <p className="chat-approval-title">Aprovar “{chat.pendingApproval.title ?? chat.pendingApproval.toolName}”?</p>
+          <div className="chat-approval" role="group" aria-label={tr('Pending approval', 'Aprovação pendente')}>
+            <p className="chat-approval-title">{tr('Approve “', 'Aprovar “')}{chat.pendingApproval.title ?? chat.pendingApproval.toolName}”?</p>
             {chat.pendingApproval.summary ? (
               <p className="chat-approval-summary">{chat.pendingApproval.summary}</p>
             ) : (
@@ -100,10 +101,10 @@ function Conversation() {
             )}
             <div className="dlf-actions">
               <button type="button" className="dlf-button dlf-button--primary" onClick={() => void chat.approveAction()}>
-                Aprovar
+                {tr('Approve', 'Aprovar')}
               </button>
               <button type="button" className="dlf-button dlf-button--secondary" onClick={() => void chat.rejectAction()}>
-                Recusar
+                {tr('Reject', 'Recusar')}
               </button>
             </div>
           </div>
@@ -118,7 +119,7 @@ function Conversation() {
 
       <form className="chat-form" onSubmit={send}>
         <label className="dlf-sr-only" htmlFor="chat-input">
-          Mensagem para o assistente
+          {tr('Message to the assistant', 'Mensagem para o assistente')}
         </label>
         <textarea
           id="chat-input"
@@ -126,18 +127,18 @@ function Conversation() {
           className="dlf-textarea"
           rows={2}
           value={text}
-          placeholder={chat.pendingApproval ? 'Aprove ou recuse a ação acima para continuar.' : 'Escreva um pedido…'}
+          placeholder={chat.pendingApproval ? tr('Approve or reject the action above to continue.', 'Aprove ou recuse a ação acima para continuar.') : tr('Write a request…', 'Escreva um pedido…')}
           disabled={Boolean(chat.pendingApproval)}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
         />
         {busy ? (
           <button type="button" className="dlf-button dlf-button--secondary" onClick={chat.stop}>
-            Parar
+            {tr('Stop', 'Parar')}
           </button>
         ) : (
           <button type="submit" className="dlf-button dlf-button--primary" disabled={!text.trim() || Boolean(chat.pendingApproval)}>
-            Enviar
+            {tr('Send', 'Enviar')}
           </button>
         )}
       </form>
@@ -149,7 +150,7 @@ function Message({ message }: { message: TranscriptMessage }) {
   if (message.role === 'user') return <p className="chat-msg chat-msg--user">{message.text}</p>;
   return (
     <div className="chat-msg chat-msg--assistant">
-      <span className="chat-agent">{message.agentName ?? 'Assistente'}</span>
+      <span className="chat-agent">{message.agentName ?? tr('Assistant', 'Assistente')}</span>
       {message.tools.length > 0 && (
         <ul className="chat-tools">
           {message.tools.map((t) => (
@@ -172,7 +173,7 @@ function Tool({ tool }: { tool: TranscriptToolCall }) {
         {tool.title ?? tool.toolName} · <span className="dlf-muted">{TOOL_STATUS[tool.status] ?? tool.status}</span>
       </span>
       {detail && <span className="chat-tool-error">{detail}</span>}
-      {tool.artifact && <ArtifactView artifact={tool.artifact} />}
+      {tool.artifact && <ArtifactView artifact={tool.artifact} locale={locale} />}
     </li>
   );
 }

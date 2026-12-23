@@ -12,13 +12,17 @@ export interface ClaimPaths {
   user?: string;
   /** Sem esta claim no token, a pessoa fica sem empresa (aplicação de uma empresa só). Padrão: `tenant_id`. */
   tenant?: string;
+  /** Recusa quem chega sem empresa (aplicação de várias empresas). Ligado quando `AUTH_CLAIM_TENANT` é informada. */
+  requireTenant?: boolean;
   /** Lista, ou texto separado por espaço ou vírgula (ex.: `realm_access.roles` no Keycloak). Padrão: `roles`. */
   roles?: string;
 }
 
 export type AuthConfig =
   | { kind: 'jwt'; secret?: string; jwksUrl?: string; issuer?: string; audience?: string; claims?: ClaimPaths }
-  | { kind: 'introspect'; url: string; claims?: ClaimPaths };
+  | { kind: 'introspect'; url: string; claims?: ClaimPaths }
+  /** Dentro de outra aplicação (pacotes Python e Java): ela identifica a pessoa e assina quem é em `x-dolfinhos-identity`. */
+  | { kind: 'embedded'; secret: string; claims?: ClaimPaths };
 
 type Headers = Record<string, string | string[] | undefined>;
 
@@ -32,9 +36,11 @@ export function identityFrom(claims: unknown, paths: ClaimPaths = {}): Identity 
   const user = at(claims, paths.user ?? 'sub');
   if ((typeof user !== 'string' && typeof user !== 'number') || String(user) === '') return null;
   const tenant = at(claims, paths.tenant ?? 'tenant_id');
+  const tenantId = typeof tenant === 'string' || typeof tenant === 'number' ? String(tenant) || null : null;
+  if (tenantId === null && paths.requireTenant) return null;
   const rawRoles = at(claims, paths.roles ?? 'roles');
   const roles = Array.isArray(rawRoles) ? rawRoles.map(String) : typeof rawRoles === 'string' ? rawRoles.split(/[\s,]+/).filter(Boolean) : [];
-  return { userId: String(user), tenantId: typeof tenant === 'string' || typeof tenant === 'number' ? String(tenant) : null, roles };
+  return { userId: String(user), tenantId, roles };
 }
 
 const b64 = (part: string) => Buffer.from(part, 'base64url');
@@ -186,6 +192,19 @@ export function createAuthenticator(config: AuthConfig, doFetch: typeof fetch = 
           ...(config.audience ? { audience: config.audience } : {}),
         });
         return identityFrom(claims, config.claims);
+      } catch (error) {
+        if (error instanceof JwtError) return null;
+        throw error;
+      }
+    };
+  }
+
+  if (config.kind === 'embedded') {
+    return async (headers) => {
+      const signed = headers['x-dolfinhos-identity'];
+      if (typeof signed !== 'string') return null;
+      try {
+        return identityFrom(await verifyJwt(signed, { secret: config.secret }));
       } catch (error) {
         if (error instanceof JwtError) return null;
         throw error;

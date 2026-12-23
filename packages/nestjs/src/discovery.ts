@@ -1,6 +1,8 @@
 import 'reflect-metadata';
 import type { DiscoveryService, MetadataScanner } from '@nestjs/core';
+import { readSchema, schemaOfApiBody, schemaOfClass, schemaOfPrimitive } from './dto.js';
 import { AI_CAPABILITY, AI_IGNORE, type AiCapabilityOptions } from './decorators.js';
+import { z } from 'zod';
 
 // Chaves de metadados do @nestjs/common (estáveis desde o Nest 8).
 const PATH_METADATA = 'path';
@@ -25,12 +27,14 @@ export interface RouteInfo {
   path: string;
   /** Schema (Standard Schema/Zod) de cada parâmetro de caminho, quando declarado. */
   params: Record<string, unknown>;
-  /** Schema da query inteira (`@Query({ schema })`). */
+  /** Schema da query inteira (`@Query({ schema })` ou o DTO). */
   querySchema?: unknown;
   /** Campos de query declarados um a um (`@Query('q')`), com schema quando houver. */
   queryFields: Record<string, unknown>;
-  /** Schema do corpo (`@Body({ schema })`); `null` quando há corpo sem schema. */
+  /** Schema do corpo (`@Body({ schema })` ou o DTO); `null` quando há corpo e não dá para saber os campos. */
   bodySchema?: unknown;
+  /** O que a rota recebe e a IA não enxerga: os campos do corpo, os filtros da query ou os dois. */
+  unreadable?: Array<'body' | 'query'>;
   meta: AiCapabilityOptions;
 }
 
@@ -94,21 +98,39 @@ export function discoverRoutes(discovery: DiscoveryService, scanner: MetadataSca
       if (classPublic || isPublic(Reflect.getMetadataKeys(handler))) continue;
 
       const args = (Reflect.getMetadata(ROUTE_ARGS_METADATA, metatype, handlerName) ?? {}) as Record<string, { index: number; data?: unknown; schema?: unknown }>;
+      const types = (Reflect.getMetadata('design:paramtypes', metatype.prototype, handlerName) ?? []) as unknown[];
       const params: Record<string, unknown> = {};
       const queryFields: Record<string, unknown> = {};
       let querySchema: unknown;
+      const bodyFields: Record<string, z.ZodType> = {};
+      const unreadable = new Set<'body' | 'query'>();
       let bodySchema: unknown;
       let unsupported = false;
       for (const [key, arg] of Object.entries(args)) {
         const type = Number(key.split(':')[0]);
         if (type === ParamType.FILE || type === ParamType.FILES || type === ParamType.RAW_BODY) unsupported = true;
-        if (type === ParamType.BODY) bodySchema = arg.schema ?? (bodySchema === undefined ? null : bodySchema);
+        const declared = types[arg.index];
+        if (type === ParamType.BODY) {
+          if (typeof arg.data === 'string') {
+            // `@Body('titulo') titulo: string`: um campo do corpo.
+            bodyFields[arg.data] = readSchema(arg.schema) ?? schemaOfClass(declared) ?? (declared === Array ? z.array(z.any()) : (schemaOfPrimitive(declared) ?? z.any()));
+          } else {
+            const schema = readSchema(arg.schema) ?? (declared === Array ? undefined : schemaOfClass(declared)) ?? schemaOfApiBody(handler);
+            if (!schema) unreadable.add('body');
+            bodySchema = schema ?? (declared === Array ? z.array(z.any()) : null);
+          }
+        }
         if (type === ParamType.PARAM && typeof arg.data === 'string') params[arg.data] = arg.schema;
         if (type === ParamType.QUERY) {
-          if (typeof arg.data === 'string') queryFields[arg.data] = arg.schema;
-          else if (arg.schema) querySchema = arg.schema;
+          if (typeof arg.data === 'string') queryFields[arg.data] = readSchema(arg.schema) ?? schemaOfPrimitive(declared);
+          else {
+            const schema = readSchema(arg.schema) ?? schemaOfClass(declared);
+            if (schema instanceof z.ZodObject) querySchema = schema;
+            else unreadable.add('query');
+          }
         }
       }
+      if (bodySchema === undefined && Object.keys(bodyFields).length) bodySchema = z.object(bodyFields).partial();
       if (unsupported) continue; // upload de arquivo não cabe numa chamada de tool
 
       const meta = { ...(Reflect.getMetadata(AI_CAPABILITY, handler) as AiCapabilityOptions | undefined) };
@@ -120,9 +142,6 @@ export function discoverRoutes(discovery: DiscoveryService, scanner: MetadataSca
             options.warn?.(`${metatype.name}.${handlerName} (${method} ${path}) ficou de fora: caminho com curinga ou parâmetro opcional.`);
             continue;
           }
-          if (querySchema && !(querySchema && typeof querySchema === 'object' && 'shape' in querySchema)) {
-            options.warn?.(`${metatype.name}.${handlerName}: o schema da query não é um objeto Zod; os filtros dessa rota não ficam disponíveis para a IA.`);
-          }
           const route: RouteInfo = {
             controller: metatype.name,
             handler: handlerName,
@@ -132,6 +151,7 @@ export function discoverRoutes(discovery: DiscoveryService, scanner: MetadataSca
             queryFields,
             ...(querySchema ? { querySchema } : {}),
             ...(bodySchema !== undefined ? { bodySchema } : {}),
+            ...(unreadable.size ? { unreadable: [...unreadable] } : {}),
             meta,
           };
           if (options.include && !options.include(route)) continue;

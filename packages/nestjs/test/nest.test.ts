@@ -195,7 +195,7 @@ describe('painel e API', () => {
   it('ação sobre um registro mostra o nome dele no pedido de aprovação', async () => {
     steps.push({ toolCalls: [{ name: 'items_archive', input: { id: 'i1' } }] });
     const run = await post('/dolfinhos', { message: 'arquive a mesa' });
-    expect(run.events.find((e) => e.type === 'tool.approval_required')).toMatchObject({ summary: 'Archive "Mesa"' });
+    expect(run.events.find((e) => e.type === 'tool.approval_required')).toMatchObject({ summary: 'Archive "Mesa"', kind: expect.any(String), target: 'items:i1' });
   });
 
   it('o serviço é injetável e roda tarefas pelo backend', async () => {
@@ -285,6 +285,9 @@ describe('administração', () => {
 
     expect((await fetch(base + '/dolfinhos/evals/run', { method: 'POST', headers: { authorization: 'Bearer bia:AGENT', 'content-type': 'application/json' }, body: '{}' })).status).toBe(403);
     expect((await post('/dolfinhos/evals/run', { version: 9 })).status).toBe(400);
+    expect((await fetch(base + '/dolfinhos/rules/check', { method: 'POST', headers: { authorization: 'Bearer bia:AGENT', 'content-type': 'application/json' }, body: '{"cases":[]}' })).status).toBe(403);
+    expect((await post('/dolfinhos/rules/check', {})).status).toBe(400);
+    expect((await post('/dolfinhos/rules/check', { cases: [{ capability: 'nao_existe' }] })).json).toEqual([{ outcome: 'missing' }]);
     expect((await post('/dolfinhos/evals/record', {})).status).toBe(400);
     expect((await post('/dolfinhos/evals/record', { sessionId: 'nao-existe' })).status).toBe(404);
     expect((await fetch(base + '/dolfinhos/capabilities/changes', { headers: { authorization: 'Bearer bia:AGENT' } })).status).toBe(403);

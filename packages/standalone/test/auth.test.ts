@@ -71,6 +71,9 @@ describe('identificação por JWT', () => {
   it('claims ausentes: sem usuário não entra; sem empresa fica sem empresa', () => {
     expect(identityFrom({ tenant_id: 'x' })).toBeNull();
     expect(identityFrom({ sub: 'ana' })).toEqual({ userId: 'ana', tenantId: null, roles: [] });
+    // Aplicação de várias empresas: sem a claim (ou vazia), ninguém entra.
+    for (const claims of [{ sub: 'ana' }, { sub: 'ana', org: '' }]) expect(identityFrom(claims, { tenant: 'org', requireTenant: true })).toBeNull();
+    expect(identityFrom({ sub: 'ana', org: 7 }, { tenant: 'org', requireTenant: true })?.tenantId).toBe('7');
   });
 });
 

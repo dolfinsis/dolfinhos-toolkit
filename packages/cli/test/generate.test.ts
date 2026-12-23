@@ -5,7 +5,7 @@ function fakeApp() {
   const describeCalls: string[][] = [];
   const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer tk');
-    if (url.endsWith('/capabilities')) return Response.json([{ name: 'pipes_create' }, { name: 'pipes_list' }, { name: 'cards_move' }]);
+    if (url.endsWith('/capabilities')) return Response.json([{ name: 'pipes_create', http: 'POST /pipes' }, { name: 'pipes_list', http: 'GET /pipes' }, { name: 'cards_move', http: 'POST /cards/:id/move' }, { name: 'lembrar' }]);
     if (url.endsWith('/capabilities/describe')) {
       const { names } = JSON.parse(String(init?.body)) as { names: string[] };
       describeCalls.push(names);
@@ -48,9 +48,9 @@ describe('generate --check', () => {
   it('aponta o que falta e o que sobrou, sem pedir descrições', async () => {
     const { fetchImpl, describeCalls } = fakeApp();
     const { checkCatalog } = await import('../src/generate.js');
-    const result = await checkCatalog({ url: 'http://app/dolfinhos', token: 'tk', current: { pipes_list: {}, cards_move: {}, antigo: {} }, fetch: fetchImpl });
-    expect(result).toEqual({ missing: ['pipes_create'], obsolete: ['antigo'] });
+    const result = await checkCatalog({ url: 'http://app/dolfinhos', token: 'tk', current: { pipes_list: {}, cards_move: { reviewed: false }, antigo: { reviewed: false } }, fetch: fetchImpl });
+    expect(result).toEqual({ missing: ['pipes_create'], obsolete: ['antigo'], unreviewed: ['cards_move'] });
     expect(describeCalls).toEqual([]);
-    expect(await checkCatalog({ url: 'http://app/dolfinhos', token: 'tk', current: { pipes_list: {}, cards_move: {}, pipes_create: {} }, fetch: fetchImpl })).toEqual({ missing: [], obsolete: [] });
+    expect(await checkCatalog({ url: 'http://app/dolfinhos', token: 'tk', current: { pipes_list: {}, cards_move: {}, pipes_create: {} }, fetch: fetchImpl })).toEqual({ missing: [], obsolete: [], unreviewed: [] });
   });
 });

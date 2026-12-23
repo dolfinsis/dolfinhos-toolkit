@@ -1,4 +1,4 @@
-import { defineTool, redactSecrets, type CapabilityKind, type DolfinhosTool, type RiskLevel, type ServerContext } from '@dolfinhos/core';
+import { defineTool, pathTarget, redactSecrets, type CapabilityKind, type DolfinhosTool, type RiskLevel, type ServerContext } from '@dolfinhos/core';
 import { z } from 'zod';
 import { resolveRef, untrusted, zodFromJsonSchema } from './schema.js';
 
@@ -42,12 +42,26 @@ export interface OpenApiToolsOptions<TCtx extends object> {
   fetch?: typeof fetch;
 }
 
+/** Contexto de negócio do `x-dolfinhos`: só listas de texto, com tamanho limitado. */
+function contextOf(marked: { rules?: unknown; effects?: unknown; examples?: unknown }) {
+  const out: { rules?: string[]; effects?: string[]; examples?: string[] } = {};
+  for (const key of ['rules', 'effects', 'examples'] as const) {
+    const value = marked[key];
+    const items = Array.isArray(value) ? value.filter((i): i is string => typeof i === 'string' && i.trim() !== '').slice(0, 10).map((i) => i.slice(0, 300)) : [];
+    if (items.length) out[key] = items;
+  }
+  return out;
+}
+
 const toolName = (prefix: string, op: OpenApiOperation) =>
   (prefix + (op.operationId ?? `${op.method}_${op.path}`))
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .replace(/_+/g, '_')
     .replace(/^_|_$/g, '')
     .slice(0, 64);
+
+/** Cabeçalhos que não são do modelo preencher: login, empresa e os que esta camada já manda. */
+const NOT_A_PARAMETER = /^(authorization|cookie|accept|content-type|idempotency-key|x-tenant-id|x-xsrf-token|x-csrf-?token|x-dolfinhos-.*)$/i;
 
 /**
  * Transforma cada operação de uma API OpenAPI em uma capacidade governada:
@@ -72,8 +86,8 @@ export function openApiTools<TCtx extends object = ServerContext>(options: OpenA
       if (!raw) continue;
       const operation: OpenApiOperation = { method, path, operationId: raw.operationId, summary: raw.summary, tags: raw.tags ?? [] };
       if (options.include && !options.include(operation)) continue;
-      // `x-dolfinhos` (da descoberta ou escrito à mão na especificação): tipo, risco ou esconder.
-      const marked = (raw['x-dolfinhos'] ?? {}) as { kind?: CapabilityKind; risk?: RiskLevel; ignore?: boolean };
+      // `x-dolfinhos` (da descoberta ou escrito à mão na especificação): tipo, risco, esconder e contexto de negócio.
+      const marked = (raw['x-dolfinhos'] ?? {}) as { kind?: CapabilityKind; risk?: RiskLevel; ignore?: boolean; rules?: unknown; effects?: unknown; examples?: unknown };
       if (marked.ignore) continue;
 
       let name = toolName(options.prefix ?? '', operation);
@@ -82,7 +96,7 @@ export function openApiTools<TCtx extends object = ServerContext>(options: OpenA
 
       // Parâmetros da operação valem mais que os do caminho (mesmo nome e lugar).
       const params = new Map<string, Spec>();
-      for (const p of [...shared, ...(raw.parameters ?? [])].map((p: Spec) => resolveRef(spec, p))) if (p.in !== 'cookie') params.set(`${p.in}:${p.name}`, p);
+      for (const p of [...shared, ...(raw.parameters ?? [])].map((p: Spec) => resolveRef(spec, p))) if (p.in !== 'cookie' && !(p.in === 'header' && NOT_A_PARAMETER.test(p.name))) params.set(`${p.in}:${p.name}`, p);
 
       const shape: Record<string, z.ZodType> = {};
       for (const p of params.values()) {
@@ -105,7 +119,9 @@ export function openApiTools<TCtx extends object = ServerContext>(options: OpenA
           kind,
           ...(verdict.risk ? { risk: verdict.risk } : {}),
           tags: [...new Set([...(options.tags ?? []), ...operation.tags])],
+          ...contextOf(marked),
           parameters: z.object(shape),
+          target: (input: Record<string, unknown>) => pathTarget(path, input),
           async execute(input: Record<string, any>, ctx: TCtx, meta) {
             let url = base + path.replace(/\{([^}]+)\}/g, (_, key: string) => encodeURIComponent(String(input[key] ?? '')));
             const query = new URLSearchParams();
@@ -114,14 +130,17 @@ export function openApiTools<TCtx extends object = ServerContext>(options: OpenA
               const value = input[p.name];
               if (value === undefined || value === null) continue;
               if (p.in === 'query') for (const v of Array.isArray(value) ? value : [value]) query.append(p.name, typeof v === 'object' ? JSON.stringify(v) : String(v));
-              if (p.in === 'header') headers[p.name] = String(value);
+              if (p.in === 'header') headers[p.name.toLowerCase()] = String(value);
             }
             if (query.size) url += `?${query}`;
             if (input.body !== undefined) headers['content-type'] = 'application/json';
+            if (meta.idempotencyKey) headers['idempotency-key'] = meta.idempotencyKey;
             const signal = meta.abortSignal ? AbortSignal.any([meta.abortSignal, AbortSignal.timeout(options.timeoutMs ?? 30_000)]) : AbortSignal.timeout(options.timeoutMs ?? 30_000);
+            // Em minúsculas, os da aplicação substituem o que o modelo mandou (`X-Tenant-Id` e `x-tenant-id` são o mesmo).
+            for (const [key, value] of Object.entries(options.headers ? await options.headers(ctx) : {})) headers[key.toLowerCase()] = value;
             const res = await doFetch(url, {
               method: method.toUpperCase(),
-              headers: { ...headers, ...(options.headers ? await options.headers(ctx) : {}) },
+              headers,
               ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
               signal,
               redirect: 'error',

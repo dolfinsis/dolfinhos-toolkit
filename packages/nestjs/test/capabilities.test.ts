@@ -2,7 +2,8 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildCapabilities, inputSchemaOf, loadCapabilitiesFile, pathParams, requestOf, safeName, type RouteInfo } from '../src/index.js';
+import { MockLanguageModelV4 } from 'ai/test';
+import { buildCapabilities, describeCapabilities, inputSchemaOf, loadCapabilitiesFile, pathParams, requestOf, safeName, type RouteInfo } from '../src/index.js';
 
 const route = (over: Partial<RouteInfo>): RouteInfo => ({ controller: 'ItemsController', handler: 'archive', method: 'POST', path: '/items/:id/archive', params: {}, queryFields: {}, meta: {}, ...over });
 const call = async () => ({});
@@ -57,6 +58,26 @@ describe('precedência e coerência', () => {
 });
 
 describe('arquivo de capacidades', () => {
+  it('o que a IA descreve nasce sem revisão, sobe assim e deixa de aparecer quando alguém confere', async () => {
+    const entry = { title: 'Arquivar item', description: 'Arquiva.', kind: 'action', risk: 'medium' };
+    const model = new MockLanguageModelV4({
+      doGenerate: async () => ({
+        content: [{ type: 'text', text: JSON.stringify([{ name: 'items_archive', ...entry }]) }],
+        finishReason: { unified: 'stop', raw: undefined },
+        usage: { inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 0, text: 0, reasoning: 0 } },
+        warnings: [],
+      }),
+    });
+    const written = await describeCapabilities(buildCapabilities([route({})], { call }), model);
+    expect(written).toEqual({ items_archive: { ...entry, reviewed: false } });
+
+    const file = join(await mkdtemp(join(tmpdir(), 'dolfinhos-')), 'c.json');
+    await writeFile(file, JSON.stringify(written));
+    const fileOverrides = await loadCapabilitiesFile(file, () => {});
+    expect(buildCapabilities([route({})], { call, fileOverrides })[0]).toMatchObject({ reviewed: false });
+    expect(buildCapabilities([route({})], { call, fileOverrides: { items_archive: entry as object } })[0]).not.toHaveProperty('reviewed');
+  });
+
   it('falha fechado: caminho indicado inexistente ou conteúdo inválido impedem a subida', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dolfinhos-'));
     const warn = () => {};

@@ -83,6 +83,10 @@ describe('defineDolfinhos', () => {
     parser.end();
     expect(events.find((e) => e.type === 'tool.result')).toMatchObject({ toolName: 'clientes_list', status: 'success', output: [{ nome: 'Ana' }] });
     expect(events.at(-1)).toMatchObject({ type: 'run.completed' });
+    // Um agente só por padrão: nada de especialista para um catálogo pequeno.
+    const names = (model.doStreamCalls[0]!.tools ?? []).map((t) => t.name);
+    expect(names).toContain('propor_plano');
+    expect(names).not.toContain('delegar_tarefa');
   });
 
   it('adminRoles decide quem administra (sem diferenciar maiúsculas)', async () => {
@@ -95,7 +99,7 @@ describe('defineDolfinhos', () => {
     const html = await (await fetch(`${base}/api/dolfinhos/studio`)).text();
     expect(html).toContain('data-endpoint="/api/dolfinhos"');
     expect(html).toContain('href="/api/dolfinhos/studio/assets/studio.css"');
-    expect(html).toContain('Assistente de IA · crm');
+    expect(html).toContain('AI assistant · crm');
     expect((await fetch(`${base}/api/dolfinhos/studio/assets/studio.css`)).status).toBe(200);
   });
 });

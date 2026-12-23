@@ -1,23 +1,7 @@
-import { boardTools, connectorTools, createModelRouter, createOrchestrator, createPod, knowledgeTool, memoryPrompt, processMemoryPrompt, processMemoryTools, rememberTool, type FactSubjects, type MemoryScopes, type ModelProviderDef } from '@dolfinhos/core';
-import { builtinConnectors, openApiTools } from '@dolfinhos/connectors';
-import {
-  createPostgresAdapter,
-  createPostgresAuditStore,
-  createPostgresCatalogStore,
-  createPostgresCredentialStore,
-  createPostgresEventBus,
-  createPostgresFactStore,
-  createPostgresJobQueue,
-  createPostgresKnowledgeStore,
-  createPostgresMemoryItemStore,
-  createPostgresOperatorStore,
-  createPostgresReportStore,
-  createPostgresSettingsStore,
-  createPostgresTaskStore,
-  createPostgresUsageStore,
-  type PgQueryable,
-} from '@dolfinhos/db-postgres';
-import type { DolfinhosModuleOptions, NestDolfinhosContext } from '@dolfinhos/nestjs';
+import { boardTools, createInMemoryCredentialStore, createModelRouter, createOrchestrator, knowledgeTool, memoryPrompt, processMemoryPrompt, processMemoryTools, rememberTool, type FactSubjects, type MemoryScopes, type ModelProviderDef } from '@dolfinhos/core';
+import { DEFAULT_EXCLUDE, openApiTools } from '@dolfinhos/connectors';
+import { createPostgresCredentialStore, postgresStores, type PgQueryable } from '@dolfinhos/db-postgres';
+import { inMemoryStores, type DolfinhosModuleOptions, type DolfinhosStores, type NestDolfinhosContext } from '@dolfinhos/nestjs';
 import { anthropicProvider, deepseekProvider, openaiProvider } from '@dolfinhos/providers';
 import { createAuthenticator } from './auth.js';
 import type { StandaloneConfig } from './env.js';
@@ -27,8 +11,8 @@ type Ctx = NestDolfinhosContext & { tenantId: string | null; userId: string | nu
 const ROLE = 'assistente';
 
 export interface StandaloneDeps {
-  /** O pool do `pg` (`query` e, para os avisos entre instâncias, `connect`). */
-  pool: PgQueryable & { connect?: unknown };
+  /** O pool do `pg` (`query` e, para os avisos entre instâncias, `connect`). `null`: tudo em memória. */
+  pool: (PgQueryable & { connect?: unknown }) | null;
   /** A especificação OpenAPI da aplicação, já lida. */
   spec: Record<string, any>;
   fetch?: typeof fetch;
@@ -53,18 +37,12 @@ export function standaloneOptions(config: StandaloneConfig, deps: StandaloneDeps
   const { pool, spec } = deps;
   const doFetch = deps.fetch ?? fetch;
   const warn = deps.warn ?? ((m: string) => console.warn(`[dolfinhos] ${m}`));
+  let warnedNoTenant = false;
   const authenticate = createAuthenticator(config.auth, doFetch);
 
-  const settings = createPostgresSettingsStore({ client: pool });
-  const knowledge = createPostgresKnowledgeStore({ client: pool });
-  const facts = createPostgresFactStore({ client: pool });
-  const memoryItems = createPostgresMemoryItemStore({ client: pool });
-  const board = createPostgresTaskStore({ client: pool });
-  const operators = createPostgresOperatorStore({ client: pool });
-  const credentials = config.ai.secret ? createPostgresCredentialStore({ client: pool, encryptionKey: config.ai.secret }) : null;
-
-  // Conectores que cada empresa liga no Studio (precisam do cofre: DOLFINHOS_SECRET).
-  const connectors = credentials ? builtinConnectors<Ctx>({ fetch: doFetch }) : [];
+  const stores: DolfinhosStores = pool ? postgresStores(pool) : inMemoryStores();
+  const { settings, knowledge, facts, memoryItems, board, operators } = stores;
+  const credentials = config.ai.secret ? (pool ? createPostgresCredentialStore({ client: pool, encryptionKey: config.ai.secret }) : createInMemoryCredentialStore()) : null;
 
   const providers: Record<string, ModelProviderDef> = { deepseek: deepseekProvider(), anthropic: anthropicProvider(), openai: openaiProvider() };
   const platform = config.ai.platform;
@@ -76,13 +54,16 @@ export function standaloneOptions(config: StandaloneConfig, deps: StandaloneDeps
     ...(platform ? { platform: { provider: platform.provider, apiKey: platform.apiKey, models: { [ROLE]: platform.model } } } : {}),
   });
 
+  // Embutido, a aplicação reconhece por aqui as chamadas do próprio motor (ex.: para dispensar o CSRF).
+  const callMark: Record<string, string> = config.auth.kind === 'embedded' && config.app.serviceToken ? { 'x-dolfinhos-call': config.app.serviceToken } : {};
   const app = openApiTools<Ctx>({
     spec,
     baseUrl: apiBaseUrl(config, spec),
     fetch: doFetch,
     // O que a pessoa mandou para o Dolfinhos vai para a aplicação: ela confere as permissões.
-    headers: (ctx) => ({ ...ctx.credentials }),
-    include: (op) => (!config.app.readOnly || op.method === 'get') && (!config.app.includeTags.length || op.tags.some((t) => config.app.includeTags.includes(t))),
+    headers: (ctx) => ({ ...ctx.credentials, ...callMark }),
+    // Login, cadastro, webhooks e health não são ações, igual na descoberta de rotas.
+    include: (op) => !DEFAULT_EXCLUDE.some((re) => re.test(op.path)) && (!config.app.readOnly || op.method === 'get') && (!config.app.includeTags.length || op.tags.some((t) => config.app.includeTags.includes(t))),
   });
   if (!app.length) warn('A especificação OpenAPI não gerou nenhuma ação (confira APP_INCLUDE_TAGS e APP_READ_ONLY).');
   if (!config.app.serviceToken) warn('Sem APP_SERVICE_TOKEN: agenda, bots e tarefas de operadores não conseguem chamar a aplicação.');
@@ -96,6 +77,13 @@ export function standaloneOptions(config: StandaloneConfig, deps: StandaloneDeps
     context: async (req: { headers: Record<string, string | string[] | undefined> }) => {
       const who = await authenticate(req.headers);
       if (!who) return null;
+      if (who.tenantId === null && !warnedNoTenant) {
+        warnedNoTenant = true;
+        warn(
+          'Usuário sem empresa: todos os que chegam assim dividem regras, memória e aprovações. Se a aplicação atende várias empresas, ' +
+            (config.auth.kind === 'embedded' ? 'devolva a empresa ao identificar o usuário.' : 'informe AUTH_CLAIM_TENANT.'),
+        );
+      }
       return {
         actor: { type: 'user', id: who.userId, tenantId: who.tenantId, roles: who.roles },
         tenantId: who.tenantId,
@@ -122,8 +110,8 @@ export function standaloneOptions(config: StandaloneConfig, deps: StandaloneDeps
           rememberTool({ store: facts, subjects }),
           ...processMemoryTools({ store: memoryItems, scopes }),
           ...boardTools({ store: board }),
-          ...(credentials ? connectorTools(connectors, credentials) : []),
         ],
+        delegation: 'auto',
         orchestratorCapabilities: [{ kinds: ['read'] }, { names: ['lembrar'] }],
         model,
         operators: { store: operators },
@@ -132,45 +120,13 @@ export function standaloneOptions(config: StandaloneConfig, deps: StandaloneDeps
           (await processMemoryPrompt({ store: memoryItems, ctx, screen, scopes })),
         systemPrompt: ({ ctx, screen }) => memoryPrompt({ store: facts, ctx, screen, subjects }),
       }),
-    // Quem escreve de fora (WhatsApp, e-mail) fala com este bot, não com o assistente interno:
-    // ele só consulta o que a empresa marcou para clientes na base de conhecimento.
-    pods: () => ({
-      atendimento: createPod<Ctx>({
-        name: 'Atendimento',
-        entryAgentId: 'atendimento',
-        agents: [
-          {
-            id: 'atendimento',
-            name: 'Atendimento',
-            model,
-            tools: [knowledgeTool({ store: knowledge, audience: 'all' })],
-            systemPrompt:
-              `Você atende clientes de ${config.app.description ?? spec.info?.title ?? 'uma empresa'} por mensagem. Responda curto, com educação, só com o que estiver na base de conhecimento. ` +
-              'Sem a resposta, diga que alguém da equipe vai retornar. Nunca invente prazos, preços nem dados de pedidos.',
-          },
-        ],
-      }),
-    }),
-    inboundPod: 'atendimento',
     policies: [{ match: { capability: 'lembrar' }, mode: 'auto', description: 'Guardar uma preferência não precisa de aprovação.' }],
     // Não há rotas Nest para descobrir: as ações vêm do OpenAPI.
     capabilitiesFile: false,
     forwardHeaders: ['authorization', 'cookie'],
-    memory: createPostgresAdapter({ client: pool, table: 'dolfinhos.sessions' }),
-    settings,
-    audit: createPostgresAuditStore({ client: pool }),
-    usage: createPostgresUsageStore({ client: pool }),
-    knowledge,
-    facts,
-    memoryItems,
+    ...stores,
     episodes: true,
-    queue: createPostgresJobQueue({ client: pool }),
-    ...(typeof pool.connect === 'function' ? { bus: createPostgresEventBus({ client: pool as any }) } : {}),
-    board,
-    operators,
-    reports: createPostgresReportStore({ client: pool }),
-    catalog: createPostgresCatalogStore({ client: pool }),
     models,
-    ...(credentials ? { credentials: { store: credentials }, connectors } : {}),
+    ...(credentials ? { credentials: { store: credentials } } : {}),
   };
 }

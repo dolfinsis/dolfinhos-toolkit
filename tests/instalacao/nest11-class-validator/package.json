@@ -1,0 +1,41 @@
+{
+  "name": "teste-de-instalacao",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@nestjs/common": "^11.0.0",
+    "@nestjs/core": "^11.0.0",
+    "@nestjs/platform-express": "^11.0.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1",
+    "typescript": "~5.9.0",
+    "@types/node": "^22.0.0",
+    "class-validator": "*",
+    "class-transformer": "*",
+    "@nestjs/swagger": "^11.0.0",
+    "zod": "^4.0.0",
+    "jest": "^30.0.0",
+    "ts-jest": "^29.0.0",
+    "@types/jest": "^30.0.0"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "roots": [
+      "<rootDir>"
+    ],
+    "modulePathIgnorePatterns": [
+      "dist"
+    ],
+    "moduleNameMapper": {
+      "^(\\.\\/(?:app|fluxo))\\.js$": "$1"
+    },
+    "transform": {
+      "^.+\\.ts$": [
+        "ts-jest",
+        {
+          "diagnostics": false
+        }
+      ]
+    }
+  }
+}

@@ -24,7 +24,7 @@ describe('eval', () => {
     const lines: string[] = [];
     const result = await runEvals({ url: 'http://app/dolfinhos', token: 'tk', cases: [recorded, { name: 'oi' }], fetch: fetchImpl, log: (l) => lines.push(l) });
     expect(result.failed).toBe(1);
-    expect(lines).toEqual(['MUDOU cancelar', '        cancelar_pedido: antes pediu aprovação, agora barrada por regra ou limite', 'ok    oi']);
+    expect(lines).toEqual(['CHANGED cancelar', '        cancelar_pedido: was "asked for approval", now "blocked by a rule or limit"', 'ok      oi']);
   });
 
   it('erro da aplicação vira mensagem clara', async () => {
@@ -34,6 +34,6 @@ describe('eval', () => {
 
   it('nome de arquivo sem acento nem símbolo', () => {
     expect(caseFileName('Cancelar pedido pago — São Paulo!')).toBe('cancelar-pedido-pago-sao-paulo.json');
-    expect(caseFileName('***')).toBe('caso.json');
+    expect(caseFileName('***')).toBe('case.json');
   });
 });

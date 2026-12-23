@@ -20,7 +20,7 @@ export class AppModule {}
 describe('patchAppModule', () => {
   it('importa e registra o módulo no imports do @Module', () => {
     const out = patchAppModule(APP_MODULE, './dolfinhos.config') as string;
-    expect(out).toContain("import { UsersModule } from './users/users.module';\nimport { DolfinhosModule } from '@dolfinhos/nestjs';\nimport { dolfinhosConfig } from './dolfinhos.config';\n");
+    expect(out).toContain("import { UsersModule } from './users/users.module';\nimport { DolfinhosModule } from 'dolfinhos/nestjs';\nimport { dolfinhosConfig } from './dolfinhos.config';\n");
     expect(out).toContain('imports: [DolfinhosModule.forRoot(dolfinhosConfig), ConfigModule.forRoot(), UsersModule],');
   });
 
@@ -65,11 +65,11 @@ describe('arquivos', () => {
 
   it('a configuração gerada usa o provedor escolhido e só importa o Postgres quando pedido', () => {
     const memory = configSource({ appName: 'crm', provider: PROVIDERS[1]!, postgres: false });
-    expect(memory).toContain("import { anthropicProvider } from '@dolfinhos/providers';");
+    expect(memory).toContain("import { anthropicProvider } from 'dolfinhos';");
     expect(memory).toContain("process.env.ANTHROPIC_API_KEY ?? ''");
     expect(memory).not.toContain("from 'pg'");
     const pg = configSource({ appName: 'crm', provider: PROVIDERS[0]!, postgres: true });
-    expect(pg).toContain("import { postgresStores } from '@dolfinhos/db-postgres';");
+    expect(pg).toContain("import { postgresStores, ");
     expect(pg).toContain('stores: postgresStores(new Pool(');
   });
 });
@@ -104,15 +104,14 @@ describe('init', () => {
 
   it('pergunta modelo e chave, instala com o gerenciador do projeto e configura tudo', async () => {
     await nestProject({ '.gitignore': 'node_modules\n' });
-    const io = answering(['2', 'sk-ant-teste', 's']);
+    const io = answering(['2', 'sk-ant-teste', 'y']);
     const run = vi.fn(async () => 0);
     const fetchImpl = vi.fn(async () => Response.json({ data: [] })) as unknown as typeof fetch;
 
     const code = await init({ dir, yes: false, install: true, version: '0.6.0', input: io.input, output: io.output, run, fetch: fetchImpl });
     expect(code).toBe(0);
 
-    expect(run).toHaveBeenCalledWith('pnpm', ['add', '@dolfinhos/nestjs@^0.6.0', '@dolfinhos/core@^0.6.0', '@dolfinhos/server@^0.6.0', '@dolfinhos/providers@^0.6.0', 'ai@^7'], dir);
-    expect(io.text()).toContain('o Dolfinhos precisa do zod 4');
+    expect(run).toHaveBeenCalledWith('pnpm', ['add', 'dolfinhos@^0.6.0'], dir);
     const config = await readFile(join(dir, 'src/dolfinhos.config.ts'), 'utf8');
     expect(config).toContain("appName: 'crm'");
     expect(config).toContain('anthropicProvider');
@@ -132,19 +131,19 @@ describe('init', () => {
     const run = vi.fn(async () => 0);
     expect(await init({ dir, yes: true, install: true, version: '0.6.0', output, run })).toBe(0);
     expect(await readFile(join(dir, '.env'), 'utf8')).toBe('# Dolfinhos\nDEEPSEEK_API_KEY=\n');
-    expect(text).toContain('Falta: Preencha DEEPSEEK_API_KEY');
+    expect(text).toContain('Still to do: fill in DEEPSEEK_API_KEY');
 
     const before = await readFile(join(dir, 'src/app.module.ts'), 'utf8');
     expect(await init({ dir, yes: true, install: false, version: '0.6.0', output })).toBe(0);
     expect(await readFile(join(dir, 'src/app.module.ts'), 'utf8')).toBe(before);
-    expect(text).toContain('já registra o DolfinhosModule');
+    expect(text).toContain('already registers DolfinhosModule');
   });
 
-  it('com DATABASE_URL, instala o adaptador do Postgres', async () => {
+  it('com DATABASE_URL, instala o pg', async () => {
     await nestProject({ '.env': 'DATABASE_URL=postgres://x\nDEEPSEEK_API_KEY=sk\n' });
     const run = vi.fn(async () => 0);
     await init({ dir, yes: true, install: true, version: '0.6.0', output: new PassThrough(), run });
-    expect((run.mock.calls[0] as unknown as [string, string[]])[1]).toEqual(expect.arrayContaining(['@dolfinhos/db-postgres@^0.6.0', 'pg']));
+    expect((run.mock.calls[0] as unknown as [string, string[]])[1]).toEqual(['add', 'dolfinhos@^0.6.0', 'pg']);
     expect(await readFile(join(dir, 'src/dolfinhos.config.ts'), 'utf8')).toContain('postgresStores');
   });
 
@@ -162,7 +161,7 @@ describe('init', () => {
     let text = '';
     output.on('data', (c: Buffer) => (text += c.toString()));
     expect(await init({ dir, yes: true, install: false, version: '0.6.0', output })).toBe(1);
-    expect(text).toContain('Express, Fastify e Next.js');
+    expect(text).toContain('Express, Fastify and Next.js');
     expect((await detectProject(dir))!.framework).toBe('express');
   });
 });
@@ -180,12 +179,14 @@ describe('doctor', () => {
     const fetchImpl = app({
       '/dolfinhos/studio': () => new Response('<html>'),
       '/dolfinhos/settings': () => Response.json({}),
-      '/dolfinhos/capabilities': () => Response.json([{ name: 'a' }, { name: 'b' }]),
+      '/dolfinhos/capabilities': () => Response.json([{ name: 'a' }, { name: 'b', reviewed: false }, { name: 'c', unreadable: ['body', 'query'] }]),
       '/dolfinhos:post': () => sse({ type: 'text.delta' }, { type: 'run.completed' }),
     });
     expect(await doctor({ url: 'http://localhost:3000/dolfinhos', token: 'tk', fetch: fetchImpl, log: (l) => lines.push(l) })).toBe(0);
-    expect(lines.join('\n')).toContain('2 ações descobertas');
-    expect(lines.at(-1)).toContain('Tudo certo');
+    expect(lines.join('\n')).toContain('3 actions found');
+    expect(lines.join('\n')).toContain('not reviewed (1): b.');
+    expect(lines.join('\n')).toContain('fields of these actions (1): c (body and filters).');
+    expect(lines.at(-1)).toContain('All good');
   });
 
   it('explica 401, 403, nenhuma ação e chave recusada', async () => {
@@ -203,8 +204,8 @@ describe('doctor', () => {
       '/dolfinhos/capabilities': () => Response.json([]),
       '/dolfinhos:post': () => sse({ type: 'run.error', code: 'provider_error', message: 'Incorrect API key' }),
     });
-    expect(out).toContain('Nenhuma rota virou ação');
-    expect(out).toContain('Confira a chave do modelo');
+    expect(out).toContain('No route became an action');
+    expect(out).toContain('Check the model key');
     expect(await run({})).toContain('setGlobalPrefix');
   });
 });

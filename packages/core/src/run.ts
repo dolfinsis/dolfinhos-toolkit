@@ -8,7 +8,7 @@ import { redactSecrets } from './credentials.js';
 import { startSpan, withSpan, type TelemetryAttributes, type TelemetryTracer } from './telemetry.js';
 import type { DolfinhosEvent, ModelUsage, RunErrorCode, RunUsage } from './protocol.js';
 import { capabilityInfo, decideWithTenant, DEFAULT_POLICIES, toolRules, type Actor, type PolicyDecision, type PolicyRule, type PolicyRuleData } from './policy.js';
-import { HANDOFF_PREFIX, modelInputSchema, type CapabilityKind, type DolfinhosTool, type RiskLevel, type ScreenContext, type ServerContext } from './tool.js';
+import { capabilityDescription, HANDOFF_PREFIX, modelInputSchema, screenInfo, toolJsonSchema, type CapabilityKind, type DolfinhosTool, type RiskLevel, type ScreenContext, type ServerContext } from './tool.js';
 
 /** Eventos emitidos pelo core (o `run.started` é responsabilidade do servidor). */
 export type CoreEvent = Exclude<DolfinhosEvent, { type: 'run.started' }>;
@@ -35,6 +35,11 @@ export interface RunPodInput<TCtx extends object = ServerContext> {
   message?: string;
   approval?: ApprovalDecision;
   abortSignal?: AbortSignal;
+  /**
+   * Mesmo valor nas novas tentativas de um trabalho (ex.: o id do job da fila):
+   * a mesma ação com a mesma entrada recebe a mesma `idempotencyKey`. Padrão: um id novo.
+   */
+  idempotencyScope?: string;
   generateId?: () => string;
   /**
    * Camadas de política da aplicação, depois dos padrões do toolkit e das
@@ -120,6 +125,9 @@ export async function* runPod<TCtx extends object = ServerContext>(
   const screen = input.screen ?? {};
   const promptArgs: PromptArgs<TCtx> = { ctx, screen };
   const generateId = input.generateId ?? (() => crypto.randomUUID());
+  const idempotencyScope = input.idempotencyScope ?? generateId();
+  // Quantas vezes cada ação com a mesma entrada já rodou nesta execução: duas iguais de propósito ganham chaves diferentes.
+  const repeats = new Map<string, number>();
   // Chamadas sem resultado (execução interrompida por queda ou deploy) quebram
   // a conversa no provedor: fecha cada uma com um erro antes de seguir.
   const messages = closeOrphanCalls(input.messages ?? [], input.pending);
@@ -180,19 +188,21 @@ export async function* runPod<TCtx extends object = ServerContext>(
     }
     queue = [...pending.queue];
     handoff = pending.handoff;
-    if (input.approval.approved) {
+    const stale = input.approval.approved ? await staleApproval(pending) : null;
+    if (input.approval.approved && !stale) {
       approvedCall = pending.call;
       queue.unshift(pending.call);
     } else {
       yield* settle(pending.call, 'rejected', {
         rejected: true,
-        rejectedBy: 'user',
-        reason: input.approval.reason || 'O usuário recusou a execução.',
+        rejectedBy: stale ? 'system' : 'user',
+        reason: stale ?? (input.approval.reason || 'O usuário recusou a execução.'),
       });
       await audit(pending.call, toolOf(pending.call), {
         decision: 'rejected',
         status: 'rejected',
         input: pending.call.input,
+        ...(stale ? { error: stale } : {}),
         ...(input.approval.decidedBy ? { decidedBy: input.approval.decidedBy } : {}),
       });
       if (pending.call.toolName === 'propor_plano') {
@@ -258,10 +268,13 @@ export async function* runPod<TCtx extends object = ServerContext>(
       }
       traceUnrun(call, outcome.type);
       if (outcome.type === 'pause') {
+        const paused = toolOf(call);
         const pending: PendingApproval = {
           executionId: outcome.executionId,
           call,
           queue,
+          createdAt: new Date().toISOString(),
+          ...(paused ? { fingerprint: await fingerprintOf(paused) } : {}),
           ...(outcome.summary ? { summary: outcome.summary } : {}),
           ...(handoff ? { handoff } : {}),
         };
@@ -408,6 +421,19 @@ export async function* runPod<TCtx extends object = ServerContext>(
     } catch {
       // Falha ao auditar não interrompe a conversa; o servidor registra o erro.
     }
+  }
+
+  /** Motivo para uma aprovação não valer mais (vencida ou capacidade mudada), ou null. */
+  async function staleApproval(pending: PendingApproval): Promise<string | null> {
+    // shortcut: pedidos salvos antes destes campos passam sem conferência; somem sozinhos quando forem decididos.
+    if (pending.createdAt && Date.now() - Date.parse(pending.createdAt) > pod.approvalTtlMs) {
+      return 'A aprovação venceu: o pedido é antigo demais. Se ainda fizer sentido, peça de novo.';
+    }
+    const tool = toolOf(pending.call);
+    if (pending.fingerprint && tool && (await fingerprintOf(tool)) !== pending.fingerprint) {
+      return 'A ação mudou desde o pedido (tipo, risco ou parâmetros). Peça a aprovação de novo.';
+    }
+    return null;
   }
 
   function toolOf(call: QueuedToolCall) {
@@ -707,6 +733,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
         args: parsed.data,
         description: tool.description,
         ...(summary ? { summary } : {}),
+        ...screenInfo(tool, parsed.data),
       };
       return { type: 'pause', executionId, ...(summary ? { summary } : {}) };
     }
@@ -718,10 +745,19 @@ export async function* runPod<TCtx extends object = ServerContext>(
       toolName: call.toolName,
       ...(tool.title ? { title: tool.title } : {}),
       args: parsed.data,
+      ...screenInfo(tool, parsed.data),
     };
+    let idempotencyKey: string | undefined;
+    if (capabilityInfo(tool).kind !== 'read') {
+      const what = JSON.stringify([call.toolName, parsed.data]);
+      const n = (repeats.get(what) ?? 0) + 1;
+      repeats.set(what, n);
+      idempotencyKey = await sha256(JSON.stringify([idempotencyScope, what, n]));
+    }
     try {
       const output = await runTraced(call, preApproved ? 'approved' : 'auto', async () =>
         tool.execute(parsed.data, ctx, {
+          ...(idempotencyKey ? { idempotencyKey } : {}),
           agentId: owner.id,
           ...(owner.operatorId ? { operatorId: owner.operatorId } : {}),
           toolCallId: call.toolCallId,
@@ -755,7 +791,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
   async function* modelStep(current: AgentConfig<TCtx>, contextData: unknown): AsyncGenerator<CoreEvent, QueuedToolCall[]> {
     const tools: ToolSet = {};
     for (const tool of await toolsFor(current)) {
-      tools[tool.name] = aiTool({ description: tool.description, inputSchema: modelInputSchema(tool.parameters) });
+      tools[tool.name] = aiTool({ description: capabilityDescription(tool), inputSchema: modelInputSchema(tool.parameters) });
     }
     for (const targetId of current.handoffs ?? []) {
       const target = getAgent(targetId)!;
@@ -777,7 +813,7 @@ export async function* runPod<TCtx extends object = ServerContext>(
       ...(current.settings ? await resolveValue(current.settings, promptArgs) : {}),
       model,
       instructions: await buildSystemPrompt(current, contextData, window.cut),
-      messages: withoutHandoffs(window.messages),
+      messages: endingInTurn(withoutHandoffs(window.messages)),
       ...(Object.keys(tools).length > 0 ? { tools } : {}),
       stopWhen: stepCountIs(1),
       ...(abortSignal ? { abortSignal } : {}),
@@ -891,6 +927,16 @@ export async function drainRun(
     if (next.done) return next.value;
     await onEvent(next.value);
   }
+}
+
+/** sha256 do que define a capacidade para quem aprova: nome, tipo, risco e schema de entrada. */
+function fingerprintOf(tool: DolfinhosTool<any>): Promise<string> {
+  return sha256(JSON.stringify([capabilityInfo(tool), toolJsonSchema(tool.parameters)]));
+}
+
+export async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 const MAX_TOOL_OUTPUT = 16_000;
@@ -1020,6 +1066,15 @@ export function recentWindow(messages: ModelMessage[], max: number): ModelMessag
   // Uma única rodada maior que a janela: manda inteira a partir do último usuário.
   const lastUser = messages.findLastIndex((m) => m.role === 'user');
   return lastUser === -1 ? messages : messages.slice(lastUser);
+}
+
+/**
+ * Os Claude atuais recusam conversa que termina em mensagem do assistente. É o que sobra quando o
+ * trabalho dos especialistas vira registro ou quando a chamada de transferência sai do histórico.
+ */
+export function endingInTurn(messages: ModelMessage[]): ModelMessage[] {
+  if (messages.at(-1)?.role !== 'assistant') return messages;
+  return [...messages, { role: 'user', content: '[Aviso do sistema, não é uma mensagem do usuário] O que está acima já aconteceu. Continue daqui e atenda o último pedido do usuário, sem comentar este aviso.' }];
 }
 
 /**

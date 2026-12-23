@@ -3,7 +3,7 @@ import type { PendingApproval } from './memory.js';
 import type { DynamicAgentSpec } from './orchestrator.js';
 import type { Pod } from './pod.js';
 import type { Artifact, SessionSnapshot, TranscriptMessage, TranscriptToolCall, TranscriptToolStatus } from './protocol.js';
-import { HANDOFF_PREFIX } from './tool.js';
+import { HANDOFF_PREFIX, screenInfo } from './tool.js';
 
 interface SnapshotSource {
   id: string;
@@ -115,6 +115,7 @@ export function toSessionSnapshot(state: SnapshotSource, pod: Pod<any>): Session
           args: pending.call.input,
           ...(pendingTool ? { description: pendingTool.description } : {}),
           ...(pending.summary ? { summary: pending.summary } : {}),
+          ...(pendingTool ? screenInfo(pendingTool, pending.call.input) : {}),
         }
       : null,
   };

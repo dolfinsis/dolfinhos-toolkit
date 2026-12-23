@@ -1,9 +1,11 @@
 # @dolfinhos/react
 
-Provider e hook para o painel do assistente em React, sem visual próprio: você monta a interface. Recebe os eventos em SSE, mostra o que cada agente faz, pede aprovação das ações e restaura a conversa ao recarregar. Não depende do core nem do AI SDK no navegador.
+> Parte interna do toolkit: quem usa instala o pacote [`dolfinhos`](../dolfinhos/README.md), que já traz tudo.
+
+`DolfinhosAssistant` põe o assistente nas telas da aplicação, com o dolfinho. Para montar a interface do zero, há o provider e o hook, sem visual próprio. Recebe os eventos em SSE, mostra o que cada agente faz, pede aprovação das ações e restaura a conversa ao recarregar. O AI SDK não entra no navegador.
 
 ```bash
-npm install @dolfinhos/react
+npm install dolfinhos
 ```
 
 ```tsx

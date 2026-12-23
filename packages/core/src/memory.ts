@@ -15,6 +15,10 @@ export interface PendingApproval {
   call: QueuedToolCall;
   /** Texto do `approvalSummary` da tool, mostrado no card de aprovação. */
   summary?: string;
+  /** Quando o pedido nasceu: depois de `approvalTtlMs`, aprovar não executa. */
+  createdAt?: string;
+  /** Marca da capacidade no pedido (nome, tipo, risco e parâmetros): se mudar, a aprovação não vale. */
+  fingerprint?: string;
   /** Chamadas do mesmo passo do modelo que vêm depois da que pausou. */
   queue: QueuedToolCall[];
   /** Handoff pedido no mesmo passo, aplicado depois que a fila esvaziar. */

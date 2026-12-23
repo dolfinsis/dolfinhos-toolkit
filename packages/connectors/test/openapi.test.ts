@@ -1,3 +1,4 @@
+import type { z } from 'zod';
 import { describe, expect, it } from 'vitest';
 import { openApiTools } from '../src/index.js';
 
@@ -39,6 +40,7 @@ describe('openApiTools', () => {
       ['fin_patch_contas_id', 'update'],
       ['fin_excluirConta', 'delete'],
     ]);
+    expect(tools.map((t) => t.target!({ id: '7' }))).toEqual(['contas', 'contas', 'contas:7', 'contas:7']);
     expect(tools[0]!.tags).toEqual(['financeiro', 'contas']);
     // O schema do corpo vem do $ref, com obrigatórios e enum.
     expect(tools[1]!.parameters.safeParse({ body: { descricao: 'Luz', valor: 100 } }).success).toBe(true);
@@ -62,8 +64,10 @@ describe('openApiTools', () => {
     await tools[3]!.execute({ id: 'a/b' }, { tenantId: 't1' }, meta);
     expect(calls[1]!.url).toBe('https://api.financeiro.test/v1/contas/a%2Fb');
     expect(calls[1]!.init.method).toBe('DELETE');
-    await tools[1]!.execute({ body: { descricao: 'Luz', valor: 100 } }, { tenantId: 't1' }, meta);
+    await tools[1]!.execute({ body: { descricao: 'Luz', valor: 100 } }, { tenantId: 't1' }, { ...meta, idempotencyKey: 'k1' });
     expect(JSON.parse(String(calls[2]!.init.body))).toEqual({ descricao: 'Luz', valor: 100 });
+    expect((calls[2]!.init.headers as Record<string, string>)['idempotency-key']).toBe('k1');
+    expect((calls[0]!.init.headers as Record<string, string>)['idempotency-key']).toBeUndefined();
   });
 
   it('erro da API vira erro da ferramenta, sem vazar a chave', async () => {
@@ -72,7 +76,37 @@ describe('openApiTools', () => {
     await expect(listar!.execute({}, {}, meta)).rejects.toThrow(/401.*\[chave oculta\]/);
   });
 
+  it('lê o contexto de negócio do x-dolfinhos e descarta o que não é texto', () => {
+    const [tool] = openApiTools({
+      spec: {
+        ...spec,
+        paths: {
+          '/pedidos/{id}/cancelar': {
+            post: { operationId: 'cancelarPedido', summary: 'Cancela pedido', 'x-dolfinhos': { rules: ['Só antes de faturar.', 42, ''], effects: 'não é lista', examples: ['x'.repeat(400)] } },
+          },
+        },
+      },
+    });
+    expect(tool!.rules).toEqual(['Só antes de faturar.']);
+    expect(tool!.effects).toBeUndefined();
+    expect(tool!.examples).toEqual(['x'.repeat(300)]);
+  });
+
   it('exige endereço absoluto', () => {
     expect(() => openApiTools({ spec: { ...spec, servers: [{ url: '/v1' }] } })).toThrow(/baseUrl/);
+  });
+
+  it('login e empresa não viram campo do modelo, e o cabeçalho da aplicação vence o dele', async () => {
+    const calls: RequestInit[] = [];
+    const header = (name: string) => ({ name, in: 'header', schema: { type: 'string' } });
+    const [tool] = openApiTools({
+      spec: { openapi: '3.0.0', info: { title: 'X' }, paths: { '/a': { get: { operationId: 'a', parameters: [header('Authorization'), header('X-Tenant-Id'), header('X-Canal')] } } } },
+      baseUrl: 'http://app',
+      headers: () => ({ Authorization: 'Bearer da-ana', 'x-canal': 'app' }),
+      fetch: (async (_url: string, init: RequestInit) => (calls.push(init), Response.json({}))) as unknown as typeof fetch,
+    });
+    expect(Object.keys((tool!.parameters as z.ZodObject).shape)).toEqual(['X-Canal']);
+    await tool!.execute({ 'X-Canal': 'forjado' } as never, {} as never, { toolCallId: '1' } as never);
+    expect(calls[0]!.headers).toEqual({ accept: 'application/json', authorization: 'Bearer da-ana', 'x-canal': 'app' });
   });
 });

@@ -7,48 +7,65 @@ import { caseFileName, recordEval, runEvals, type EvalCaseFile } from './eval.js
 import { checkCatalog, generate } from './generate.js';
 import { doctor } from './doctor.js';
 import { init } from './init.js';
+import { checkRules, parseRuleCases, recordRules } from './rules.js';
 
-const HELP = `Dolfinhos: camada de IA para a sua aplicação.
+const HELP = `Dolfinhos: an AI assistant for the application you already have.
 
-Uso:
-  dolfinhos init [pasta] [--provider deepseek|anthropic|openai] [--yes] [--skip-install]
-      Instala e configura o Dolfinhos numa aplicação NestJS: pergunta o
-      modelo e a chave, instala os pacotes com o gerenciador do projeto,
-      cria src/dolfinhos.config.ts, registra o módulo no AppModule e guarda
-      a chave no .env. Depois, o Studio fica em /dolfinhos/studio.
+Usage:
+  dolfinhos init [folder] [--provider deepseek|anthropic|openai] [--yes] [--skip-install]
+      Installs and configures Dolfinhos in a NestJS application: asks for the
+      model and the key, installs the package with the project's package
+      manager, creates src/dolfinhos.config.ts, registers the module in the
+      AppModule and saves the key in .env. The Studio is then at
+      /dolfinhos/studio.
 
-  dolfinhos doctor [--url http://localhost:3000/dolfinhos] --token <token de admin> [--cookie "..."] [--skip-model]
-      Com a aplicação no ar, confere o Studio, o login, as ações descobertas
-      e uma resposta curta do modelo. Para cada problema, diz o que mudar.
-      O token também pode vir de DOLFINHOS_TOKEN.
+  dolfinhos doctor [--url http://localhost:3000/dolfinhos] --token <admin token> [--cookie "..."] [--skip-model]
+      With the application running, checks the Studio, the login, the actions
+      it found and a short answer from the model. For each problem, says what
+      to change. The token can also come from DOLFINHOS_TOKEN.
 
-  dolfinhos generate --url http://localhost:3000/dolfinhos --token <token de admin> [--out dolfinhos.capabilities.json] [--all]
-      Pergunta à aplicação rodando quais ações ela tem e escreve títulos e
-      descrições para as que faltam no arquivo. Revise e versione o arquivo.
-      O token também pode vir de DOLFINHOS_TOKEN.
+  dolfinhos generate --url http://localhost:3000/dolfinhos --token <admin token> [--out dolfinhos.capabilities.json] [--all]
+      Asks the running application which actions it has and writes titles and
+      descriptions for the ones missing from the file, marked with
+      "reviewed": false. Review them, delete the mark from what you checked
+      and commit the file. The token can also come from DOLFINHOS_TOKEN.
 
   dolfinhos generate --check --url <...> --token <...> [--out dolfinhos.capabilities.json]
-      Para o CI: sai com código 1 se há ações sem descrição no arquivo ou
-      entradas de ações que não existem mais. Não chama a IA nem escreve.
+      For CI: exits with code 1 if the file is missing descriptions or has
+      entries for actions that no longer exist. Warns, without failing, about
+      the ones nobody reviewed. Doesn't call the AI or write anything.
 
-  dolfinhos eval record --url <...> --token <...> --session <id> [--name "cancelar pedido pago"] [--out evals/<nome>.json]
-      Grava uma conversa como caso de avaliação: o que a IA respondeu, o
-      resultado de cada ação e o que aconteceu com cada uma. As saídas das
-      ações vão no arquivo (chaves são tiradas): revise antes de versionar,
-      pode haver dados de clientes.
+  dolfinhos eval record --url <...> --token <...> --session <id> [--name "cancel paid order"] [--out evals/<name>.json]
+      Records a conversation as an evaluation case: what the AI answered, the
+      result of each action and what happened to it. The outputs of the
+      actions go into the file (keys are removed), so review it before you
+      commit: it may contain customer data.
 
-  dolfinhos eval run --url <...> --token <...> [pasta ou arquivos; padrão: evals]
-      Repete os casos na aplicação de agora, sem chamar a IA nem rodar nada
-      de verdade, e mostra o que mudou (regra que passou a barrar, parâmetro
-      que mudou, ação que sumiu). Sai com código 1 se algum caso mudou: use
-      no CI depois de mexer em regras, ferramentas ou operadores.
+  dolfinhos eval run --url <...> --token <...> [folder or files; default: evals]
+      Replays the cases on the application as it is now, without calling the
+      AI or really running anything, and shows what changed (a rule that now
+      blocks, a parameter that changed, an action that is gone). Exits with
+      code 1 if any case changed: use it in CI after changing rules, tools or
+      operators.
 
-  dolfinhos openapi --next app [--name "Minha aplicação"] [--server https://app.suaempresa.com.br] [--routes dolfinhos.routes.json] [--out dolfinhos-openapi.json]
-      Next.js (App Router): lê os app/**/route.ts e escreve a especificação
-      OpenAPI que o servidor separado do Dolfinhos usa (APP_OPENAPI_URL).
-      Ajustes por rota no arquivo de --routes: { "POST /api/pedidos/:id/cancelar":
-      { "summary": "Cancelar pedido", "risk": "high" } } ou { "ignore": true }.
-      Express e Fastify: use expressRoutes/fastifyRoutes de @dolfinhos/connectors.
+  dolfinhos rules record --url <...> --token <...> --roles ADMIN,SALES [file; default: dolfinhos.rules.json]
+      Writes what the rules answer today for each action and role: runs on
+      its own (auto), asks for approval (ask) or is forbidden (deny). Add by
+      hand the cases that depend on the data, the channel or a bot:
+      { "capability": "deals_create", "role": "SALES",
+        "input": { "dados": { "value": 50000 } }, "expect": "ask" }
+      Running it again keeps your cases and updates every answer.
+
+  dolfinhos rules check --url <...> --token <...> [file; default: dolfinhos.rules.json]
+      For CI: exits with code 1 if any answer changed. Doesn't call the AI or
+      run any action.
+
+  dolfinhos openapi --next app [--name "My application"] [--server https://app.example.com] [--routes dolfinhos.routes.json] [--out dolfinhos-openapi.json]
+      Next.js (App Router): reads app/**/route.ts and writes the OpenAPI
+      document that the separate Dolfinhos server uses (APP_OPENAPI_URL).
+      Adjust routes in the --routes file: { "POST /api/orders/:id/cancel":
+      { "summary": "Cancel an order", "risk": "high" } } or { "ignore": true }.
+      Express and Fastify: use expressRoutes/fastifyRoutes from dolfinhos.
 `;
 
 async function main(argv: string[]) {
@@ -59,6 +76,7 @@ async function main(argv: string[]) {
     allowPositionals: true,
     options: {
       session: { type: 'string' },
+      roles: { type: 'string' },
       name: { type: 'string' },
       url: { type: 'string' },
       token: { type: 'string' },
@@ -105,29 +123,30 @@ async function main(argv: string[]) {
     const url = values.url;
     const token = values.token ?? process.env.DOLFINHOS_TOKEN;
     if (!url || !token) {
-      console.error('Informe --url e --token (ou DOLFINHOS_TOKEN).\n');
+      console.error('Pass --url and --token (or DOLFINHOS_TOKEN).\n');
       console.log(HELP);
       return 1;
     }
     const out = resolve(values.out ?? 'dolfinhos.capabilities.json');
     const current = existsSync(out) ? (JSON.parse(await readFile(out, 'utf8')) as Record<string, Record<string, unknown>>) : {};
     if (values.check) {
-      const { missing, obsolete } = await checkCatalog({ url, token, current });
-      if (missing.length) console.log(`Sem descrição em ${out}: ${missing.join(', ')}`);
-      if (obsolete.length) console.log(`No arquivo, mas não existem mais na aplicação: ${obsolete.join(', ')}`);
+      const { missing, obsolete, unreviewed } = await checkCatalog({ url, token, current });
+      if (missing.length) console.log(`No description in ${out}: ${missing.join(', ')}`);
+      if (obsolete.length) console.log(`In the file, but no longer in the application: ${obsolete.join(', ')}`);
+      if (unreviewed.length) console.log(`Warning: written by the AI and not reviewed: ${unreviewed.join(', ')}`);
       if (missing.length || obsolete.length) {
-        console.log('Rode "dolfinhos generate" (e apague as obsoletas) e versione o arquivo.');
+        console.log('Run "dolfinhos generate", delete the entries that no longer exist and commit the file.');
         return 1;
       }
-      console.log(`${out} está em dia com a aplicação.`);
+      console.log(`${out} is up to date with the application.`);
       return 0;
     }
     const result = await generate({ url, token, current, all: values.all, log: (line) => console.log(line) });
     await writeFile(out, `${JSON.stringify(result.catalog, null, 2)}\n`);
-    console.log(`\n${result.added.length} descritas, gravado em ${out}.`);
-    if (result.failed.length) console.log(`Sem descrição (rode de novo): ${result.failed.join(', ')}`);
-    if (result.obsolete.length) console.log(`No arquivo, mas não existem mais na aplicação: ${result.obsolete.join(', ')}`);
-    console.log('Revise o arquivo: ajuste títulos, tipos e riscos, ou use "ignore": true para esconder uma ação da IA.');
+    console.log(`\n${result.added.length} described, saved to ${out}.`);
+    if (result.failed.length) console.log(`No description (run it again): ${result.failed.join(', ')}`);
+    if (result.obsolete.length) console.log(`In the file, but no longer in the application: ${result.obsolete.join(', ')}`);
+    console.log('Review the file: adjust titles, kinds and risks, or use "ignore": true to hide an action from the AI. Delete "reviewed": false from what you checked.');
     return 0;
   }
 
@@ -136,56 +155,95 @@ async function main(argv: string[]) {
     const url = values.url;
     const token = values.token ?? process.env.DOLFINHOS_TOKEN;
     if ((sub !== 'record' && sub !== 'run') || !url || !token) {
-      console.error(sub === 'record' || sub === 'run' ? 'Informe --url e --token (ou DOLFINHOS_TOKEN).\n' : 'Use "dolfinhos eval record" ou "dolfinhos eval run".\n');
+      console.error(sub === 'record' || sub === 'run' ? 'Pass --url and --token (or DOLFINHOS_TOKEN).\n' : 'Use "dolfinhos eval record" or "dolfinhos eval run".\n');
       console.log(HELP);
       return 1;
     }
     if (sub === 'record') {
       if (!values.session) {
-        console.error('Informe --session com o id da conversa.');
+        console.error('Pass --session with the conversation id.');
         return 1;
       }
       const evalCase = await recordEval({ url, token, sessionId: values.session, ...(values.name ? { name: values.name } : {}) });
       const out = resolve(values.out ?? join('evals', caseFileName(evalCase.name)));
       if (existsSync(out)) {
-        console.error(`Já existe ${out}. Use --out para outro arquivo.`);
+        console.error(`${out} already exists. Use --out for another file.`);
         return 1;
       }
       await mkdir(dirname(out), { recursive: true });
       await writeFile(out, `${JSON.stringify(evalCase, null, 2)}\n`);
-      console.log(`Caso gravado em ${out}.\nRevise o arquivo antes de versionar: as saídas das ações podem ter dados de clientes.`);
+      console.log(`Case saved to ${out}.\nReview the file before you commit it: the outputs of the actions may contain customer data.`);
       return 0;
     }
     const files = await caseFiles(paths.length ? paths : ['evals']);
     if (!files.length) {
-      console.error('Nenhum caso encontrado. Grave um com "dolfinhos eval record".');
+      console.error('No cases found. Record one with "dolfinhos eval record".');
       return 1;
     }
     const cases = await Promise.all(files.map(async (f) => JSON.parse(await readFile(f, 'utf8')) as EvalCaseFile));
     const { reports, failed } = await runEvals({ url, token, cases, log: (line) => console.log(line) });
-    console.log(`\n${reports.length - failed} de ${reports.length} casos iguais à gravação.`);
-    if (failed) console.log('Se a mudança foi de propósito, grave o caso de novo.');
+    console.log(`\n${reports.length - failed} of ${reports.length} cases match the recording.`);
+    if (failed) console.log('If the change was intended, record the case again.');
+    return failed ? 1 : 0;
+  }
+
+  if (command === 'rules') {
+    const [sub, path = 'dolfinhos.rules.json'] = positionals;
+    const url = values.url;
+    const token = values.token ?? process.env.DOLFINHOS_TOKEN;
+    const roles = (values.roles ?? '').split(',').map((r) => r.trim()).filter(Boolean);
+    const problem =
+      sub !== 'record' && sub !== 'check'
+        ? 'Use "dolfinhos rules record" or "dolfinhos rules check".'
+        : !url || !token
+          ? 'Pass --url and --token (or DOLFINHOS_TOKEN).'
+          : sub === 'record' && !roles.length
+            ? 'Pass --roles with your application roles (e.g. --roles ADMIN,SALES).'
+            : null;
+    if (problem || !url || !token) {
+      console.error(`${problem}\n`);
+      console.log(HELP);
+      return 1;
+    }
+    const file = resolve(path);
+    const cases = existsSync(file) ? parseRuleCases(await readFile(file, 'utf8'), file) : [];
+    if (sub === 'record') {
+      const result = await recordRules({ url, token, cases, roles });
+      await writeFile(file, `[\n${result.cases.map((c) => `  ${JSON.stringify(c)}`).join(',\n')}\n]\n`);
+      console.log(`${result.cases.length} cases in ${file}.`);
+      if (result.removed.length) console.log(`Removed, because the action no longer exists: ${result.removed.join('; ')}`);
+      console.log('Check that each answer is the one you want before you commit: the file pins what happens today, right or wrong.');
+      return 0;
+    }
+    if (!cases.length) {
+      console.error(`No cases in ${file}. Record them with "dolfinhos rules record".`);
+      return 1;
+    }
+    const { failed, uncovered } = await checkRules({ url, token, cases, log: (line) => console.log(line) });
+    console.log(`${cases.length - failed} of ${cases.length} cases as expected.`);
+    if (uncovered.length) console.log(`Warning: actions with no case in the file: ${uncovered.join(', ')}`);
+    if (failed) console.log('If the change was intended, run "dolfinhos rules record" and commit the file.');
     return failed ? 1 : 0;
   }
 
   if (command === 'openapi') {
     if (!values.next) {
-      console.error('Informe --next com a pasta app do Next.js (ex.: --next app ou --next src/app).\n');
+      console.error('Pass --next with the Next.js app folder (e.g. --next app or --next src/app).\n');
       console.log(HELP);
       return 1;
     }
     const appDir = resolve(values.next);
     if (!existsSync(appDir) || !statSync(appDir).isDirectory()) {
-      console.error(`Não achei a pasta ${appDir}.`);
+      console.error(`Folder not found: ${appDir}`);
       return 1;
     }
     const routesFile = resolve(values.routes ?? 'dolfinhos.routes.json');
     const overrides = existsSync(routesFile) ? (JSON.parse(await readFile(routesFile, 'utf8')) as Record<string, RouteOverride>) : undefined;
     if (values.routes && !overrides) {
-      console.error(`Não achei ${routesFile}.`);
+      console.error(`File not found: ${routesFile}`);
       return 1;
     }
-    const warn = (line: string) => console.log(`Aviso: ${line}`);
+    const warn = (line: string) => console.log(`Warning: ${line}`);
     const spec = openApiFromRoutes(await nextRoutes(appDir, warn), {
       title: values.name ?? basename(process.cwd()),
       ...(values.server ? { serverUrl: values.server } : {}),
@@ -195,23 +253,23 @@ async function main(argv: string[]) {
     const out = resolve(values.out ?? 'dolfinhos-openapi.json');
     await writeFile(out, `${JSON.stringify(spec, null, 2)}\n`);
     const count = Object.values(spec.paths as Record<string, object>).reduce((n, ops) => n + Object.keys(ops).length, 0);
-    console.log(`${count} rotas em ${out}.`);
-    console.log('Revise o arquivo e entregue-o numa rota protegida pelo token de serviço (veja isServiceRequest no README).');
+    console.log(`${count} routes in ${out}.`);
+    console.log('Review the file and serve it from a route protected by the service token (see isServiceRequest in the getting started guide).');
     return 0;
   }
 
-  console.error(`Comando desconhecido: ${command}\n`);
+  console.error(`Unknown command: ${command}\n`);
   console.log(HELP);
   return 1;
 }
 
-/** Arquivos .json das pastas e arquivos informados, em ordem. */
 /** Versão deste pacote: o init instala os outros na mesma linha. */
 async function ownVersion() {
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
   return pkg.version;
 }
 
+/** Arquivos .json das pastas e arquivos informados, em ordem. */
 async function caseFiles(paths: string[]) {
   const files: string[] = [];
   for (const p of paths.map((x) => resolve(x))) {

@@ -77,6 +77,8 @@ export interface PodConfig<TCtx extends object = ServerContext> {
   keepMainRequest?: boolean;
   /** Liga a criação de especialistas sob demanda (use `createOrchestrator`). */
   orchestration?: OrchestrationConfig;
+  /** Por quanto tempo um pedido de aprovação vale. Depois disso, aprovar vira recusa. Padrão: 7 dias. */
+  approvalTtlMs?: number;
 }
 
 export interface Pod<TCtx extends object = ServerContext> {
@@ -84,6 +86,7 @@ export interface Pod<TCtx extends object = ServerContext> {
   name: string;
   entryAgentId: string;
   maxTurns: number;
+  approvalTtlMs: number;
   maxHistoryMessages: number;
   keepMainRequest: boolean;
   instructions?: Resolvable<string, TCtx>;
@@ -130,12 +133,15 @@ export function createPod<TCtx extends object = ServerContext>(config: PodConfig
 
   const maxTurns = config.maxTurns ?? 8;
   if (!Number.isInteger(maxTurns) || maxTurns < 1) throw new Error('maxTurns deve ser um inteiro >= 1.');
+  const approvalTtlMs = config.approvalTtlMs ?? 7 * 24 * 60 * 60 * 1000;
+  if (!(approvalTtlMs > 0)) throw new Error('approvalTtlMs deve ser maior que zero.');
 
   return {
     kind: 'dolfinhos.pod',
     name: config.name,
     entryAgentId: config.entryAgentId,
     maxTurns,
+    approvalTtlMs,
     maxHistoryMessages: config.maxHistoryMessages ?? 60,
     keepMainRequest: config.keepMainRequest ?? true,
     instructions: config.instructions,

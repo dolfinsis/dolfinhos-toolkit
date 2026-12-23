@@ -15,6 +15,8 @@ export function resolveRef(root: JsonSchema, schema: JsonSchema | undefined, dep
   return resolveRef(root, target, depth + 1);
 }
 
+const HINTS = [['format', 'string'], ['minimum', 'number'], ['maximum', 'number'], ['minLength', 'number'], ['maxLength', 'number'], ['minItems', 'number'], ['maxItems', 'number']] as const;
+
 /**
  * Converte o JSON Schema de uma API (OpenAPI ou MCP) num schema Zod, para o
  * modelo ver os campos e a entrada ser validada antes da chamada. Cobre o que
@@ -26,7 +28,10 @@ export function zodFromJsonSchema(schema: JsonSchema | undefined, root: JsonSche
   const describe = <T extends z.ZodType>(t: T): T => (typeof s.description === 'string' ? (t.describe(s.description.slice(0, 500)) as T) : t);
   const nullable = s.nullable === true || (Array.isArray(s.type) && s.type.includes('null'));
   const type = Array.isArray(s.type) ? s.type.find((t: string) => t !== 'null') : s.type;
-  const wrap = (t: z.ZodType) => describe(nullable ? (t.nullable() as z.ZodType) : t);
+  // Limites e formato vão para o modelo como dica; quem valida é a aplicação.
+  const hints = Object.fromEntries(HINTS.filter(([key, kind]) => typeof s[key] === kind).map(([key]) => [key, s[key]]));
+  const hinted = (t: z.ZodType) => (Object.keys(hints).length ? t.meta(hints) : t);
+  const wrap = (t: z.ZodType) => describe(nullable ? (hinted(t).nullable() as z.ZodType) : hinted(t));
 
   if (Array.isArray(s.enum) && s.enum.length && s.enum.every((v: unknown) => typeof v === 'string')) return wrap(z.enum(s.enum as [string, ...string[]]));
   if (Array.isArray(s.enum) && s.enum.length) return wrap(z.union(s.enum.map((v: any) => z.literal(v)) as any));

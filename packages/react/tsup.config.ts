@@ -1,3 +1,4 @@
+import { copyFile } from 'node:fs/promises';
 import { defineConfig } from 'tsup';
 
 // O protocolo do core é embutido no bundle: o frontend não precisa instalar
@@ -11,5 +12,7 @@ export default defineConfig({
   clean: true,
   sourcemap: true,
   target: 'es2022',
+  // O CSS vai como arquivo: a aplicação importa e ajusta as variáveis.
+  onSuccess: () => copyFile('src/styles.css', 'dist/styles.css'),
   banner: { js: "'use client';" },
 });

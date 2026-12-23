@@ -1,6 +1,7 @@
 {
   "name": "@dolfinhos/nestjs",
   "version": "0.6.0",
+  "private": true,
   "description": "Integração do Dolfinhos com NestJS: descobre as rotas da aplicação e as transforma em capacidades da IA.",
   "license": "MIT",
   "keywords": [
@@ -46,6 +47,7 @@
     "clean": "rm -rf dist .turbo"
   },
   "dependencies": {
+    "@dolfinhos/connectors": "workspace:^",
     "@dolfinhos/core": "workspace:^",
     "@dolfinhos/server": "workspace:^"
   },
@@ -73,8 +75,5 @@
   },
   "engines": {
     "node": ">=20"
-  },
-  "publishConfig": {
-    "access": "public"
   }
 }

@@ -1,0 +1,103 @@
+/*
+ * Assistente na tela. As cores saem das mesmas variáveis do Studio: a
+ * aplicação redefine as que quiser em `.dlf` ou num pai.
+ */
+:where(.dlf) {
+  --dlf-font: inherit;
+  --dlf-fg: #1b1b1f;
+  --dlf-muted: #5c5c66;
+  --dlf-bg: #ffffff;
+  --dlf-surface: #f5f5f6;
+  --dlf-border: #d9d9de;
+  --dlf-accent: #1f4fd1;
+  --dlf-primary: var(--dlf-accent);
+  --dlf-primary-fg: #ffffff;
+  --dlf-focus: var(--dlf-accent);
+  --dlf-danger: #b42318;
+  --dlf-success: #17803d;
+  --dlf-warning: #9a6200;
+  font-family: var(--dlf-font);
+  color: var(--dlf-fg);
+  line-height: 1.4;
+}
+.dlf-assistant, .dlf-assistant *, .dlf-stage, .dlf-dolphin * { box-sizing: border-box; }
+.dlf-assistant { position: relative; font-size: 14px; }
+.dlf-assistant button { font: inherit; color: inherit; cursor: pointer; margin: 0; transition: transform 140ms cubic-bezier(.16, 1, .3, 1); }
+.dlf-assistant button:active { transform: scale(.97); }
+.dlf-assistant :focus-visible { outline: 2px solid var(--dlf-focus); outline-offset: 2px; }
+
+/* Campo */
+.dlf-home form { display: flex; align-items: center; gap: 10px; margin: 0; padding: 8px 10px 8px 12px; background: var(--dlf-bg); border: 1px solid var(--dlf-border); border-radius: 99px; box-shadow: 0 8px 24px rgba(13, 33, 89, .12); }
+.dlf-home form:focus-within { border-color: var(--dlf-focus); }
+.dlf-home input { flex: 1; min-width: 0; margin: 0; padding: 0; border: 0; outline: 0 !important; background: none; color: inherit; font: inherit; font-size: 16px; }
+.dlf-home input::placeholder { color: var(--dlf-muted); opacity: 1; }
+.dlf-spot { flex: none; width: 52px; height: 44px; padding: 0; border: 0; border-radius: 22px; background: none; }
+.dlf-home .dlf-send { flex: none; width: 38px; height: 38px; padding: 0; border: 0; border-radius: 50%; background: var(--dlf-primary); color: var(--dlf-primary-fg); font-size: 18px; line-height: 1; }
+.dlf-home .dlf-send:disabled { background: var(--dlf-surface); color: var(--dlf-muted); cursor: default; }
+.dlf-open { display: block; width: 68px; height: 68px; border: 1px solid var(--dlf-border); border-radius: 50%; background: var(--dlf-bg); box-shadow: 0 8px 24px rgba(13, 33, 89, .16); }
+
+/* Lugares */
+.dlf-at-button, .dlf-at-bottom { position: fixed; bottom: max(24px, env(safe-area-inset-bottom)); z-index: calc(var(--dlf-z, 1000) - 1); }
+.dlf-at-button { right: 24px; }
+.dlf-at-button .dlf-home:not(:has(.dlf-open)) { width: min(420px, calc(100vw - 48px)); }
+.dlf-at-bottom { left: 50%; transform: translateX(-50%); width: min(560px, calc(100vw - 32px)); }
+.dlf-at-top { position: sticky; top: 12px; z-index: calc(var(--dlf-z, 1000) - 1); width: min(100%, 720px); margin-inline: auto; }
+.dlf-at-sidebar form { flex-wrap: wrap; justify-content: space-between; padding: 8px; border-radius: 16px; box-shadow: none; }
+.dlf-at-sidebar input { flex: 1 0 100%; order: -1; padding: 6px; }
+
+/* Resposta e sugestões: por cima da página, para não empurrar o conteúdo */
+.dlf-over { position: absolute; bottom: calc(100% + 10px); left: 0; width: 100%; display: grid; gap: 8px; justify-items: start; }
+.dlf-at-top .dlf-over { top: calc(100% + 10px); bottom: auto; }
+.dlf-at-button .dlf-over { left: auto; right: 0; width: min(420px, calc(100vw - 48px)); justify-items: end; }
+.dlf-at-sidebar .dlf-over { position: static; margin-bottom: 10px; }
+.dlf-at-sidebar .dlf-over:empty { display: none; }
+.dlf-said { display: flex; align-items: start; gap: 6px; max-width: 100%; max-height: min(50vh, 420px); overflow: auto; padding: 9px 16px; border-radius: 14px; background: var(--dlf-fg); color: var(--dlf-bg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dlf-said > div { min-width: 0; }
+.dlf-said > button { flex: none; position: sticky; top: 0; width: 24px; height: 24px; margin: -2px -8px 0 0; padding: 0; border: 0; border-radius: 50%; background: none; font-size: 18px; line-height: 1; }
+.dlf-said-artifact { margin-top: 8px; padding: 10px; border-radius: 8px; background: var(--dlf-bg); color: var(--dlf-fg); white-space: normal; }
+.dlf-suggestions { display: none; flex-wrap: wrap; gap: 6px; justify-content: inherit; }
+.dlf-assistant:focus-within .dlf-suggestions { display: flex; }
+.dlf-suggestions button { padding: 6px 12px; border: 1px solid var(--dlf-border); border-radius: 99px; background: var(--dlf-bg); text-align: left; }
+
+/* Aprovação */
+.dlf-ask { position: fixed; inset: auto; z-index: calc(var(--dlf-z, 1000) + 1); width: min(340px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; margin: 0; padding: 18px; border: 1px solid var(--dlf-border); border-radius: 16px; background: var(--dlf-bg); color: var(--dlf-fg); box-shadow: 0 24px 60px rgba(13, 33, 89, .24); outline: 0 !important; animation: dlf-in 220ms cubic-bezier(.16, 1, .3, 1); }
+.dlf-ask p { margin: 0; }
+.dlf-ask .dlf-ask-who { color: var(--dlf-warning); font-size: 13px; font-weight: 600; }
+.dlf-ask .dlf-ask-title { margin: 2px 0 6px; font-size: 17px; font-weight: 600; }
+.dlf-ask .dlf-ask-text { color: var(--dlf-muted); white-space: pre-line; overflow-wrap: anywhere; }
+.dlf-ask > div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.dlf-ask button { padding: 9px 14px; border: 1px solid var(--dlf-border); border-radius: 9px; background: var(--dlf-bg); font-weight: 600; }
+.dlf-ask .dlf-yes { border-color: var(--dlf-primary); background: var(--dlf-primary); color: var(--dlf-primary-fg); }
+@keyframes dlf-in { from { opacity: 0; transform: scale(.96) translateY(6px); } }
+
+/* Palco: fica direto no body e nunca recebe cliques */
+.dlf-stage { position: fixed; inset: 0; z-index: calc(var(--dlf-z, 1000) - 2); overflow: hidden; pointer-events: none; }
+.dlf-stage-top { z-index: var(--dlf-z, 1000); }
+.dlf-dolphin { position: absolute; left: 0; top: 0; }
+.dlf-dolphin-body { position: absolute; left: -29px; top: -29px; width: 58px; height: 58px; }
+.dlf-dolphin svg { position: absolute; left: -51px; top: -51px; max-width: none; overflow: visible; opacity: 0; filter: drop-shadow(0 3px 4px rgba(13, 33, 89, .28)); }
+.dlf-photo { position: absolute; inset: 0; overflow: hidden; }
+.dlf-dolphin img { position: absolute; left: 0; top: 0; width: 100%; max-width: none; height: 200%; }
+.dlf-dolphin .dlf-eyes { top: -100%; }
+.dlf-blink { animation: dlf-blink 5s infinite; }
+@keyframes dlf-blink { 0%, 94%, 100% { transform: none; } 97% { transform: scaleY(.1); } }
+.dlf-tag { position: absolute; left: 14px; top: 24px; padding: 4px 7px; border-radius: 7px; color: #fff; font-size: 11px; font-weight: 600; line-height: 1; white-space: nowrap; box-shadow: 0 2px 6px rgba(13, 33, 89, .2); }
+.dlf-seated .dlf-tag { left: 0; transform: translateX(-50%); }
+.dlf-seated .dlf-tag span { display: none; }
+.dlf-ring { position: absolute; opacity: 0; border: 2px solid var(--dlf-ring); background: color-mix(in srgb, var(--dlf-ring) 9%, transparent); transition: opacity 160ms, border-color 160ms, background 160ms; --dlf-ring: var(--dlf-own); }
+.dlf-ring[data-tone=ask] { --dlf-ring: #e0a019; }
+.dlf-ring[data-tone=done] { --dlf-ring: var(--dlf-success); }
+.dlf-ring[data-tone=failed] { --dlf-ring: var(--dlf-danger); }
+.dlf-ring span { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); padding: 6px 12px; border-radius: 8px; background: #fff7e2; color: #7a5200; font-size: 14px; font-weight: 600; white-space: nowrap; }
+.dlf-ring span:empty { display: none; }
+
+@media (max-width: 800px) {
+  .dlf-at-button { right: 16px; }
+  .dlf-tag { left: 0; transform: translateX(-50%); }
+  .dlf-tag span { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dlf-blink, .dlf-ask { animation: none; }
+  .dlf-assistant button { transition: none; }
+}
+@media print { .dlf-assistant, .dlf-stage { display: none; } }

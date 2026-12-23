@@ -251,3 +251,34 @@ export async function decideWithTenant<TCtx>(
   const chosen = base.tenantOverridable ? tenant : RANK[tenant.mode] > RANK[base.mode] ? tenant : base;
   return applyFloor(chosen, base.floor ? { mode: base.floor, ...(base.floorRule ? { rule: base.floorRule } : {}) } : undefined);
 }
+
+/** `invalid`: a entrada não passa mais no schema. `error`: uma condição da regra falhou. */
+export interface PolicyCheck {
+  outcome: PolicyMode | 'invalid' | 'error';
+  rule?: string;
+  reason?: string;
+}
+
+/**
+ * O que as regras respondem para uma chamada, sem executá-la: a mesma decisão
+ * do `runPod`, para fixar em testes. Sem `input`, regras com `whenInput` ficam
+ * de fora, e `auto` quer dizer "roda sozinha, a não ser que os dados mudem isso".
+ */
+export async function checkPolicy<TCtx extends object>(
+  tool: DolfinhosTool<TCtx>,
+  options: { ctx: TCtx; input?: unknown; policies?: ReadonlyArray<PolicyRule<TCtx>>; tenantPolicies?: ReadonlyArray<PolicyRuleData> },
+): Promise<PolicyCheck> {
+  const layers = [DEFAULT_POLICIES as PolicyRule<TCtx>[], toolRules(tool) as PolicyRule<TCtx>[], options.policies ?? []];
+  const decideNow = (call?: { value: unknown }) => decideWithTenant(layers, options.tenantPolicies, capabilityInfo(tool), options.ctx, call);
+  const view = ({ mode, rule, reason }: PolicyDecision): PolicyCheck => ({ outcome: mode, ...(rule ? { rule } : {}), ...(reason ? { reason } : {}) });
+  try {
+    const visible = await decideNow();
+    // Negada sem olhar os dados: o modelo nem vê a ação.
+    if (visible.mode === 'deny' || options.input === undefined) return view(visible);
+    const parsed = await tool.parameters.safeParseAsync(options.input);
+    if (!parsed.success) return { outcome: 'invalid', reason: parsed.error.issues.map((i) => `${i.path.join('.') || '(raiz)'}: ${i.message}`).join('; ') };
+    return view(await decideNow({ value: parsed.data }));
+  } catch (error) {
+    return { outcome: 'error', reason: error instanceof Error ? error.message : String(error) };
+  }
+}

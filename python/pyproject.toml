@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "dolfinhos"
+version = "0.6.0"
+description = "Adds an AI assistant to FastAPI applications: it uses your existing routes, with rules, human approval and an audit log."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "src/dolfinhos/engine/LICENSES.txt"]
+requires-python = ">=3.10"
+keywords = ["ai", "agents", "fastapi", "openapi", "human-in-the-loop"]
+dependencies = [
+  "fastapi>=0.115",
+  "httpx>=0.27",
+  # O motor roda em Node; este pacote traz o executável, então não é preciso instalar o Node.
+  "nodejs-wheel-binaries>=22",
+]
+
+[project.urls]
+Homepage = "https://github.com/dolfinsis/dolfinhos-toolkit"
+
+[dependency-groups]
+dev = ["pytest>=8", "uvicorn>=0.30"]
+
+[tool.hatch.build]
+# Gerado por scripts/build-engine.mjs e fora do git, mas vai no pacote.
+artifacts = ["src/dolfinhos/engine/"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "README.md", "LICENSE"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dolfinhos"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useLive, useResource, useStudio, type ApprovalItem } from './api.js';
-import { Button, Empty, formatDateTime, Loading, Notice, Section, showValue } from './ui.js';
+import { Button, channelLabel, Empty, formatDateTime, Loading, Notice, Section, showValue } from './ui.js';
 
 export interface ApprovalsInboxProps {
   /** Recarrega a cada tantos ms. Padrão: 30 s. `0` desliga. */
@@ -13,7 +13,7 @@ export interface ApprovalsInboxProps {
 
 /** O que bots e automações pediram para fazer. Nada acontece até alguém aprovar. */
 export function ApprovalsInbox({ refreshMs = 30_000, onDecided, onCount }: ApprovalsInboxProps) {
-  const { client, labels, locale, navigate } = useStudio();
+  const { client, labels, locale, navigate, tr } = useStudio();
   const list = useResource(() => client.approvals(), [client]);
   useLive('approvals.changed', list.reload);
   const [busy, setBusy] = useState<{ key: string; approved: boolean } | null>(null);
@@ -31,8 +31,8 @@ export function ApprovalsInbox({ refreshMs = 30_000, onDecided, onCount }: Appro
 
   const origin = (item: ApprovalItem) => {
     const meta = item.meta ?? {};
-    const channel = labels.channels?.[item.channel ?? ''] ?? (item.channel === 'bot' ? 'Bot' : 'Automação');
-    const who = typeof meta.contato === 'string' ? `, conversando com ${meta.contato}` : '';
+    const channel = channelLabel(item.channel === 'bot' || labels.channels?.[item.channel ?? ''] ? item.channel! : 'task', labels, tr);
+    const who = typeof meta.contato === 'string' ? tr(`, talking to ${meta.contato}`, `, conversando com ${meta.contato}`) : '';
     const what = typeof meta.automation === 'string' ? ` “${meta.automation}”` : '';
     return `${channel}${what}${who}`;
   };
@@ -44,11 +44,11 @@ export function ApprovalsInbox({ refreshMs = 30_000, onDecided, onCount }: Appro
     try {
       const result = await client.decide(item, approved);
       const reply = result.text?.trim() ?? '';
-      setMessage({ tone: 'success', text: `${approved ? 'Aprovado e feito.' : 'Recusado.'}${reply && item.channel === 'bot' ? ` Resposta enviada ao cliente: “${reply}”` : ''}` });
+      setMessage({ tone: 'success', text: `${approved ? tr('Approved and done.', 'Aprovado e feito.') : tr('Rejected.', 'Recusado.')}${reply && item.channel === 'bot' ? tr(` Reply sent to the customer: “${reply}”`, ` Resposta enviada ao cliente: “${reply}”`) : ''}` });
       onDecided?.({ item, approved, reply });
     } catch (e) {
       const status = (e as { status?: number }).status;
-      setMessage({ tone: 'error', text: status === 404 ? 'Alguém da equipe já decidiu este pedido.' : e instanceof Error ? e.message : String(e) });
+      setMessage({ tone: 'error', text: status === 404 ? tr('Someone on the team has already decided this request.', 'Alguém da equipe já decidiu este pedido.') : e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(null);
       await list.reload();
@@ -56,15 +56,15 @@ export function ApprovalsInbox({ refreshMs = 30_000, onDecided, onCount }: Appro
   }
 
   return (
-    <Section title="Aprovações" description="O que o bot e as automações de IA pediram para fazer. Nada acontece até alguém da equipe aprovar.">
+    <Section title={tr('Approvals', 'Aprovações')} description={tr('What the bot and the AI automations asked to do. Nothing happens until someone on the team approves it.', 'O que o bot e as automações de IA pediram para fazer. Nada acontece até alguém da equipe aprovar.')}>
       {message && <Notice tone={message.tone}>{message.text}</Notice>}
       {list.error && <Notice tone="error">{list.error}</Notice>}
       {list.loading && !list.data && <Loading />}
       {list.data && !list.data.length && (
-        <Empty title="Nenhum pedido esperando">Quando o bot ou uma automação quiser fazer algo que pede aprovação, o pedido aparece aqui.</Empty>
+        <Empty title={tr('No requests waiting', 'Nenhum pedido esperando')}>{tr('When the bot or an automation wants to do something that needs approval, the request shows up here.', 'Quando o bot ou uma automação quiser fazer algo que pede aprovação, o pedido aparece aqui.')}</Empty>
       )}
       {!!list.data?.length && (
-        <ul className="dlf-list" aria-label="Pedidos esperando aprovação">
+        <ul className="dlf-list" aria-label={tr('Requests waiting for approval', 'Pedidos esperando aprovação')}>
           {list.data.map((item) => {
             const p = item.pendingApproval;
             const key = `${item.sessionId}:${p.executionId}`;
@@ -82,7 +82,7 @@ export function ApprovalsInbox({ refreshMs = 30_000, onDecided, onCount }: Appro
                 </div>
                 {args.length > 0 && (
                   <details className="dlf-details">
-                    <summary>Ver os dados do pedido</summary>
+                    <summary>{tr('See the request data', 'Ver os dados do pedido')}</summary>
                     <dl className="dlf-dl">
                       {args.map(([k, v]) => (
                         <div key={k} style={{ display: 'contents' }}>
@@ -96,10 +96,10 @@ export function ApprovalsInbox({ refreshMs = 30_000, onDecided, onCount }: Appro
                 <div className="dlf-item-row">
                   <div className="dlf-actions">
                     <Button variant="primary" loading={mine && busy.approved} disabled={!!busy} onClick={() => decide(item, true)}>
-                      Aprovar
+                      {tr('Approve', 'Aprovar')}
                     </Button>
                     <Button loading={mine && !busy.approved} disabled={!!busy} onClick={() => decide(item, false)}>
-                      Recusar
+                      {tr('Reject', 'Recusar')}
                     </Button>
                   </div>
                   {link && (

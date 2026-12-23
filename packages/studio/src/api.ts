@@ -85,6 +85,8 @@ export interface Capability {
   risk: Risk;
   tags: string[];
   entity?: string;
+  /** `false`: texto escrito pela IA que ninguém conferiu. */
+  reviewed?: boolean;
 }
 
 export type OperatorStatus = 'active' | 'paused' | 'proposed' | 'archived';
@@ -305,35 +307,6 @@ export interface MemoryItem {
 
 export type MemoryItemDraft = Partial<Pick<MemoryItem, 'id' | 'scope' | 'status' | 'deny' | 'reason'>> & Pick<MemoryItem, 'kind' | 'title' | 'text' | 'audience' | 'expiresAt'>;
 
-export interface ConnectorField {
-  name: string;
-  label: string;
-  secret?: boolean;
-  optional?: boolean;
-  placeholder?: string;
-  help?: string;
-  options?: Array<{ value: string; label: string }>;
-}
-
-/** Conector que a empresa pode ligar (WhatsApp, e-mail…). Segredos chegam só pelo final (`••••1234`). */
-export interface Connector {
-  id: string;
-  label: string;
-  description: string;
-  helpUrl?: string;
-  fields: ConnectorField[];
-  /** `off`: nunca configurado; `on`: ligado; `paused`: configurado e desligado. */
-  status: 'off' | 'on' | 'paused';
-  values: Record<string, string>;
-  actions: Array<{ name: string; title: string }>;
-  updatedAt?: string;
-  /**
-   * Também recebe mensagens. `path` é o webhook (relativo ao endpoint) ou `null`
-   * quando o servidor lê a caixa sozinho; em `steps`, `{url}` vira o endereço completo.
-   */
-  inbound?: { kind: 'webhook' | 'poll'; active: boolean; path: string | null; steps: Array<{ label: string; value: string }>; note?: string };
-}
-
 /** Provedor de IA e se a empresa já cadastrou a chave (só o final dela vem do servidor). */
 export interface ProviderCredential {
   name: string;
@@ -371,11 +344,14 @@ export interface StudioClientOptions {
   /** Cabeçalhos de cada pedido (ex.: o token de login). */
   headers?: () => Record<string, string> | Promise<Record<string, string>>;
   fetch?: typeof fetch;
+  /** Idioma das mensagens de erro. Padrão: o do navegador. */
+  locale?: string;
 }
 
 /** Chamadas às rotas de administração do Dolfinhos. */
 export function createStudioClient(options: StudioClientOptions = {}) {
   const endpoint = (options.endpoint ?? '/dolfinhos').replace(/\/$/, '');
+  const tr = translator(options.locale ?? browserLocale());
   const doFetch = options.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
 
   async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -387,13 +363,13 @@ export function createStudioClient(options: StudioClientOptions = {}) {
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
     } catch {
-      throw new StudioError('Não foi possível falar com o servidor. Confira a conexão e tente de novo.', 0);
+      throw new StudioError(tr('Couldn\'t reach the server. Check your connection and try again.', 'Não foi possível falar com o servidor. Confira a conexão e tente de novo.'), 0);
     }
     const data = await res.json().catch(() => null);
     if (!res.ok) {
       const message = data?.error?.message ?? data?.message;
       throw new StudioError(
-        typeof message === 'string' ? message : res.status === 403 ? 'Você não tem permissão para isso.' : `O servidor respondeu com erro ${res.status}.`,
+        typeof message === 'string' ? message : res.status === 403 ? tr('You don\'t have permission to do that.', 'Você não tem permissão para isso.') : tr(`The server answered with error ${res.status}.`, `O servidor respondeu com erro ${res.status}.`),
         res.status,
       );
     }
@@ -508,13 +484,6 @@ export function createStudioClient(options: StudioClientOptions = {}) {
     credentials: () => request<ProviderCredential[]>('GET', '/credentials'),
     saveCredential: (name: string, value: string) => request<ProviderCredential>('PUT', `/credentials/${encodeURIComponent(name)}`, { value }),
     removeCredential: (name: string) => request<{ ok: true }>('DELETE', `/credentials/${encodeURIComponent(name)}`),
-    connectors: () => request<Connector[]>('GET', '/connectors'),
-    testConnector: (id: string, values: Record<string, string>) =>
-      request<{ ok: true } | { ok: false; message: string }>('POST', `/connectors/${encodeURIComponent(id)}/test`, { values }),
-    /** Testa e liga. Segredo em branco mantém o salvo. */
-    saveConnector: (id: string, values: Record<string, string>) => request<Connector>('PUT', `/connectors/${encodeURIComponent(id)}`, { values }),
-    enableConnector: (id: string, enabled: boolean) => request<Connector>('POST', `/connectors/${encodeURIComponent(id)}/enabled`, { enabled }),
-    removeConnector: (id: string) => request<{ ok: true }>('DELETE', `/connectors/${encodeURIComponent(id)}`),
     models: () => request<ModelsOverview>('GET', '/models'),
     availableModels: (provider: string) => request<Array<{ id: string; label?: string }>>('GET', `/models/${encodeURIComponent(provider)}/available`),
     chooseModels: (choice: { provider: string; models: Record<string, string> }) => request<{ provider: string; models: Record<string, string> }>('PUT', '/models', choice),
@@ -533,10 +502,23 @@ export interface StudioLabels {
   approvalLink?: (item: ApprovalItem) => { href: string; label: string } | null;
 }
 
+/** Um texto da interface nos dois idiomas. */
+export type Text = readonly [en: string, pt: string];
+export type Translate = (en: string, pt: string) => string;
+
+/** Português quando o idioma é português; inglês nos outros. */
+export const translator =
+  (locale: string): Translate =>
+  (en, pt) =>
+    /^pt\b/i.test(locale) ? pt : en;
+
+export const browserLocale = () => (typeof navigator === 'undefined' ? '' : navigator.language) || 'en-US';
+
 interface StudioContextValue {
   client: StudioClient;
   labels: StudioLabels;
   locale: string;
+  tr: Translate;
   /** Navegação da aplicação (ex.: o `navigate` do roteador) para os links do Studio. */
   navigate?: (href: string) => void;
 }
@@ -546,11 +528,10 @@ export const StudioContextProvider = StudioContext.Provider;
 
 export function useStudio() {
   const value = useContext(StudioContext);
-  if (!value) throw new Error('Use os componentes do Dolfinhos Studio dentro de <StudioProvider>.');
+  if (!value) throw new Error('Use the Dolfinhos Studio components inside <StudioProvider>.');
   return value;
 }
 
-/** Carrega um recurso e recarrega sob demanda; ignora respostas de pedidos antigos. */
 /** Recarrega quando chega o aviso (de qualquer instância do servidor). */
 export function useLive(type: string, reload: () => unknown) {
   const { client } = useStudio();
@@ -570,6 +551,7 @@ export function useLive(type: string, reload: () => unknown) {
   }, [client, type]);
 }
 
+/** Carrega um recurso e recarrega sob demanda; ignora respostas de pedidos antigos. */
 export function useResource<T>(load: () => Promise<T>, deps: unknown[]) {
   const [state, setState] = useState<{ data: T | null; error: string | null; loading: boolean }>({ data: null, error: null, loading: true });
   const seq = useRef(0);

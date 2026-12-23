@@ -1,8 +1,12 @@
 packages:
   - packages/*
   - packages/adapters/*
+  - examples/*
+  - tests/*
 allowBuilds:
   esbuild: true
+  # Só telemetria do @nestjs/swagger.
+  '@scarf/scarf': false
 permissions:
   ai:
     skills: false

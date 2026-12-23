@@ -4,7 +4,6 @@ import { resolve } from 'node:path';
 import { ModelConfigError, OperatorConflictError, TaskConflictError, type TaskStore, type EventBus, type TelemetryTracer, type ReportStore, type CatalogDiff, type CatalogStore, type ScheduledReport, type OperatorStore, type Actor, type DolfinhosTool, type FactStore, type FactSubject, type MemoryItemStore, type JobQueue, type Job, type KnowledgeStore, type MemoryAdapter, type ModelRouter, type Pod, type PolicyRule, type Pricing, type SettingsStore, type AuditStore, type UsageStore } from '@dolfinhos/core';
 import {
   createDolfinhos,
-  ConnectorValidationError,
   CredentialValidationError,
   sendNodeMcpResponse,
   sendNodeResponse,
@@ -17,7 +16,6 @@ import {
   type TriggerDefinition,
 } from '@dolfinhos/server';
 import {
-  All,
   Body,
   type CanActivate,
   Controller,
@@ -166,13 +164,11 @@ export interface DolfinhosModuleOptions<TCtx extends NestDolfinhosContext = Nest
   /** Chaves de API por empresa (rotas `/dolfinhos/credentials`, só para quem administra). */
   credentials?: NonNullable<Parameters<typeof createDolfinhos>[0]['credentials']>;
   /**
-   * Conectores que a empresa liga no Studio (rotas `/dolfinhos/connectors`, só
-   * para quem administra). Precisa de `credentials`. Passe as ações ao pod com
-   * `connectorTools(connectors, credentials.store)`.
+   * Mensagens que chegam pelos canais da aplicação (WhatsApp, e-mail…): o
+   * webhook da aplicação repassa com `DolfinhosService.client.inbound.receive`
+   * e a resposta volta por `reply`. Veja `createDolfinhos({ inbound })`.
    */
-  connectors?: NonNullable<Parameters<typeof createDolfinhos>[0]['connectors']>;
-  /** Pod que atende as mensagens que chegam pelos conectores. Padrão: o principal. */
-  inboundPod?: string;
+  inbound?: NonNullable<Parameters<typeof createDolfinhos>[0]['inbound']>;
   /**
    * Como a memória chama a própria pessoa que está no painel, para ela ver e
    * apagar as preferências dela. Padrão: `{ type: 'user', id: actor.id }`.
@@ -266,6 +262,8 @@ export class DolfinhosService implements OnApplicationBootstrap, OnApplicationSh
       warn,
     });
     this.capabilities = buildCapabilities(routes, { call: this.call, fileOverrides: fromFile, ...(options.overrides ? { overrides: options.overrides } : {}), warn });
+    const blind = this.capabilities.filter((c) => c.route.unreadable).map((c) => c.name);
+    if (blind.length) warn(`A IA não enxerga os campos que estas ações recebem: ${blind.slice(0, 10).join(', ')}${blind.length > 10 ? ` e mais ${blind.length - 10}` : ''}. Declare um DTO com class-validator ou @nestjs/swagger, ou um schema Zod.`);
     const discoveredTools = this.capabilities.map((c) => c.tool);
     const factoryArgs = { capabilities: discoveredTools, call: this.call, moduleRef: this.moduleRef };
     const pod = options.pod?.(factoryArgs);
@@ -322,8 +320,7 @@ export class DolfinhosService implements OnApplicationBootstrap, OnApplicationSh
       ...(options.episodes ? { episodes: options.episodes } : {}),
       ...(options.operators ? { operators: options.operators } : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
-      ...(options.connectors ? { connectors: options.connectors } : {}),
-      ...(options.inboundPod ? { inboundPod: options.inboundPod } : {}),
+      ...(options.inbound ? { inbound: options.inbound } : {}),
       ...(options.models ? { models: options.models } : {}),
       ...(options.pricing ? { pricing: options.pricing } : {}),
       ...(options.policies ? { policies: options.policies } : {}),
@@ -463,7 +460,11 @@ const overrideSchema = z
     risk: z.enum(['low', 'medium', 'high']).optional(),
     tags: z.array(z.string().max(60)).max(20).optional(),
     entity: z.string().max(60).optional(),
+    rules: z.array(z.string().max(300)).max(10).optional(),
+    effects: z.array(z.string().max(300)).max(10).optional(),
+    examples: z.array(z.string().max(300)).max(10).optional(),
     ignore: z.boolean().optional(),
+    reviewed: z.boolean().optional(),
   })
   .strict();
 const fileSchema = z.record(z.string(), overrideSchema);
@@ -513,34 +514,6 @@ function json(res: unknown, status: number, body: unknown) {
 
 const UNAUTHORIZED = { error: { code: 'unauthorized', message: 'Não autenticado.' } };
 const FORBIDDEN = { error: { code: 'forbidden', message: 'Só quem administra a empresa pode fazer isso.' } };
-
-/**
- * Webhooks dos conectores (WhatsApp…): sem login e sem os guards do módulo,
- * porque quem chama é o provedor. Quem confere a origem é o conector, com o
- * segredo da empresa (assinatura da Meta, token da Evolution). Com um guard
- * global na aplicação, libere `/<caminho>/inbound/*` nele.
- */
-function createInboundController(path: string) {
-  @AiIgnore()
-  @Controller(`${path}/inbound`)
-  class DolfinhosInboundController {
-    constructor(@Inject(DolfinhosService) private readonly service: DolfinhosService) {}
-
-    @All(':connector/:tenant')
-    async receive(@Req() req: any, @Res() res: unknown, @Param('connector') connector: string, @Param('tenant') tenant: string) {
-      const out = await this.service.client.connectors.receive({
-        connector,
-        tenant,
-        // O corpo cru vem do `rawBody: true` do NestFactory (a Meta assina os bytes exatos).
-        request: { method: req.method, query: req.query ?? {}, headers: req.headers ?? {}, ...(req.rawBody !== undefined ? { rawBody: req.rawBody } : {}), body: req.body },
-      });
-      const r = nodeResponse(res);
-      r.writeHead(out.status, { 'content-type': 'text/plain; charset=utf-8' });
-      r.end(out.body ?? '');
-    }
-  }
-  return DolfinhosInboundController;
-}
 
 function createController(path: string, guards: Array<CanActivate | Function>) {
   @AiIgnore()
@@ -598,7 +571,7 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
         this.service.client.capabilities().map((cap) => {
           const match = discovered.get(cap.name);
           return match
-            ? { ...cap, http: `${match.route.method} ${match.route.path}`, handler: `${match.route.controller}.${match.route.handler}` }
+            ? { ...cap, http: `${match.route.method} ${match.route.path}`, handler: `${match.route.controller}.${match.route.handler}`, ...(match.reviewed === false ? { reviewed: false } : {}), ...(match.route.unreadable ? { unreadable: match.route.unreadable } : {}) }
             : cap;
         }),
       );
@@ -841,7 +814,7 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       const ctx = await this.service.contextFromRequest(req);
       if (!ctx) return json(res, 401, UNAUTHORIZED);
       if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
-      const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.slice(0, 128) : '';
+      const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.slice(0, 200) : '';
       if (!sessionId) return json(res, 400, { error: { code: 'bad_request', message: 'Informe `sessionId`.' } });
       const name = typeof body?.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 200) : sessionId;
       const evalCase = await this.service.client.evals.record({ sessionId, name, ctx });
@@ -857,6 +830,20 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
       try {
         json(res, 200, await this.service.client.evals.run({ evalCase: body, ctx }));
+      } catch (error) {
+        if (error instanceof EvalInputError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
+        throw error;
+      }
+    }
+
+    /** O que as regras respondem a cada situação (`dolfinhos rules`), sem executar nada. */
+    @Post('rules/check')
+    async rulesCheck(@Req() req: any, @Res() res: unknown, @Body() body: { cases?: unknown } | undefined) {
+      const ctx = await this.service.contextFromRequest(req);
+      if (!ctx) return json(res, 401, UNAUTHORIZED);
+      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
+      try {
+        json(res, 200, await this.service.client.rules.check({ cases: body?.cases, ctx }));
       } catch (error) {
         if (error instanceof EvalInputError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
         throw error;
@@ -1085,72 +1072,6 @@ function createController(path: string, guards: Array<CanActivate | Function>) {
       json(res, 200, { ok: true });
     }
 
-    /** Conectores disponíveis e a situação de cada um na empresa (segredos só pelo final). */
-    @Get('connectors')
-    async connectors(@Req() req: any, @Res() res: unknown) {
-      const ctx = await this.service.contextFromRequest(req);
-      if (!ctx) return json(res, 401, UNAUTHORIZED);
-      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
-      json(res, 200, await this.service.client.connectors.list(this.service.client.tenantOf(ctx)));
-    }
-
-    /** Testa os dados no provedor sem gravar. */
-    @Post('connectors/:id/test')
-    async testConnector(@Req() req: any, @Res() res: unknown, @Param('id') id: string, @Body() body: { values?: unknown } | undefined) {
-      const ctx = await this.service.contextFromRequest(req);
-      if (!ctx) return json(res, 401, UNAUTHORIZED);
-      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
-      try {
-        json(res, 200, await this.service.client.connectors.test(this.service.client.tenantOf(ctx), id, body?.values));
-      } catch (error) {
-        if (error instanceof ConnectorValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
-        throw error;
-      }
-    }
-
-    /** Testa e grava ligado (criptografado). Segredo em branco mantém o salvo. */
-    @Put('connectors/:id')
-    async saveConnector(@Req() req: any, @Res() res: unknown, @Param('id') id: string, @Body() body: { values?: unknown } | undefined) {
-      const ctx = await this.service.contextFromRequest(req);
-      if (!ctx) return json(res, 401, UNAUTHORIZED);
-      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
-      try {
-        json(res, 200, await this.service.client.connectors.save(this.service.client.tenantOf(ctx), id, body?.values, ctx.actor as Actor | undefined));
-      } catch (error) {
-        if (error instanceof ConnectorValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
-        throw error;
-      }
-    }
-
-    /** Liga ou desliga sem apagar os dados. */
-    @Post('connectors/:id/enabled')
-    async enableConnector(@Req() req: any, @Res() res: unknown, @Param('id') id: string, @Body() body: { enabled?: unknown } | undefined) {
-      const ctx = await this.service.contextFromRequest(req);
-      if (!ctx) return json(res, 401, UNAUTHORIZED);
-      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
-      if (typeof body?.enabled !== 'boolean') return json(res, 400, { error: { code: 'bad_request', message: 'Envie enabled como true ou false.' } });
-      try {
-        json(res, 200, await this.service.client.connectors.setEnabled(this.service.client.tenantOf(ctx), id, body.enabled, ctx.actor as Actor | undefined));
-      } catch (error) {
-        if (error instanceof ConnectorValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
-        throw error;
-      }
-    }
-
-    @Delete('connectors/:id')
-    async removeConnector(@Req() req: any, @Res() res: unknown, @Param('id') id: string) {
-      const ctx = await this.service.contextFromRequest(req);
-      if (!ctx) return json(res, 401, UNAUTHORIZED);
-      if (!this.service.canManage(ctx)) return json(res, 403, FORBIDDEN);
-      try {
-        await this.service.client.connectors.remove(this.service.client.tenantOf(ctx), id, ctx.actor as Actor | undefined);
-      } catch (error) {
-        if (error instanceof ConnectorValidationError) return json(res, 400, { error: { code: 'bad_request', message: error.message } });
-        throw error;
-      }
-      json(res, 200, { ok: true });
-    }
-
     /** Uso e custo de IA da empresa. Padrão: o mês atual. */
     @Get('usage')
     async usage(@Req() req: any, @Res() res: unknown, @Query('from') from?: string, @Query('to') to?: string) {
@@ -1206,7 +1127,7 @@ const decisionSchema = z.object({
 const auditQuerySchema = z.object({
   before: z.iso.datetime({ offset: true }).optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
-  sessionId: z.string().max(128).optional(),
+  sessionId: z.string().max(200).optional(),
 });
 const actorId = (ctx: NestDolfinhosContext) => (ctx.actor as { id?: string } | undefined)?.id;
 
@@ -1243,7 +1164,7 @@ export class DolfinhosModule implements NestModule {
       imports: [DiscoveryModule],
       providers: [{ provide: DOLFINHOS_OPTIONS, useValue: options }, DolfinhosService],
       exports: [DolfinhosService],
-      controllers: options.path === false ? [] : [createController(options.path ?? 'dolfinhos', options.guards ?? []), createInboundController(options.path ?? 'dolfinhos')],
+      controllers: options.path === false ? [] : [createController(options.path ?? 'dolfinhos', options.guards ?? [])],
     };
   }
 }

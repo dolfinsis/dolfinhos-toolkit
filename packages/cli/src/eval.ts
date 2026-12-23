@@ -24,16 +24,16 @@ interface Connection {
 }
 
 const OUTCOMES: Record<string, string> = {
-  ran: 'rodou',
-  asked: 'pediu aprovação',
-  denied: 'barrada por regra ou limite',
-  invalid: 'parâmetros não valem mais',
-  missing: 'ferramenta indisponível',
-  error: 'falhou',
-  rejected: 'recusada',
+  ran: 'ran',
+  asked: 'asked for approval',
+  denied: 'blocked by a rule or limit',
+  invalid: 'parameters no longer valid',
+  missing: 'tool unavailable',
+  error: 'failed',
+  rejected: 'rejected',
 };
 
-const label = (outcome: string | null) => (outcome === null ? 'não aconteceu' : (OUTCOMES[outcome] ?? outcome));
+const label = (outcome: string | null) => (outcome === null ? 'did not happen' : (OUTCOMES[outcome] ?? outcome));
 
 /** Grava uma conversa da aplicação como caso de avaliação. */
 export async function recordEval(options: Connection & { sessionId: string; name?: string }): Promise<EvalCaseFile> {
@@ -50,8 +50,8 @@ export async function runEvals(options: Connection & { cases: EvalCaseFile[]; lo
   for (const evalCase of options.cases) {
     const report = (await request(options.fetch ?? fetch, `${base}/evals/run`, options.token, { method: 'POST', body: JSON.stringify(evalCase) })) as EvalRunReport;
     reports.push(report);
-    log(`${report.passed ? 'ok   ' : 'MUDOU'} ${report.name}`);
-    for (const d of report.differences) log(`        ${d.tool}: antes ${label(d.expected)}, agora ${label(d.actual)}`);
+    log(`${report.passed ? 'ok     ' : 'CHANGED'} ${report.name}`);
+    for (const d of report.differences) log(`        ${d.tool}: was "${label(d.expected)}", now "${label(d.actual)}"`);
   }
   return { reports, failed: reports.filter((r) => !r.passed).length };
 }
@@ -65,5 +65,5 @@ export function caseFileName(name: string) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 60);
-  return `${slug || 'caso'}.json`;
+  return `${slug || 'case'}.json`;
 }

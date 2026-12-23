@@ -1,45 +1,45 @@
 import { AVATAR_COLORS, HEAD_SHAPES, type AvatarSpec, type HeadShape } from '@dolfinhos/avatar';
 import { OperatorHead } from '@dolfinhos/avatar/react';
 import { useId, useMemo, useState } from 'react';
-import { useResource, useStudio, type CatalogDiff, type Kind, type OperatorCatalogIssue, type Operator, type OperatorDraft, type OperatorSelector, type OperatorStats, type OperatorStatus } from './api.js';
+import { useResource, useStudio, type CatalogDiff, type Kind, type OperatorCatalogIssue, type Operator, type OperatorDraft, type OperatorSelector, type OperatorStats, type OperatorStatus, type Text, type Translate } from './api.js';
 import { Badge, Button, Empty, Field, formatDateTime, formatMoney, formatNumber, Loading, Notice, Section } from './ui.js';
 
 const CHIEF = 'chefe';
 
-const SHAPE_LABELS: Record<HeadShape, string> = {
-  square: 'Quadrado',
-  tab: 'Aba',
-  circle: 'Círculo',
-  capsule: 'Cápsula',
-  egg: 'Ovo',
-  pebble: 'Seixo',
-  hexagon: 'Hexágono',
-  drop: 'Gota',
+const SHAPE_LABELS: Record<HeadShape, Text> = {
+  square: ['Square', 'Quadrado'],
+  tab: ['Tab', 'Aba'],
+  circle: ['Circle', 'Círculo'],
+  capsule: ['Capsule', 'Cápsula'],
+  egg: ['Egg', 'Ovo'],
+  pebble: ['Pebble', 'Seixo'],
+  hexagon: ['Hexagon', 'Hexágono'],
+  drop: ['Drop', 'Gota'],
 };
-const COLOR_LABELS: Record<string, string> = {
-  '#2563eb': 'Azul',
-  '#0284c7': 'Azul-céu',
-  '#0f766e': 'Petróleo',
-  '#15803d': 'Verde',
-  '#4d7c0f': 'Verde-oliva',
-  '#a16207': 'Âmbar',
-  '#c2410c': 'Laranja queimado',
-  '#dc2626': 'Vermelho',
-  '#e11d48': 'Carmim',
-  '#be123c': 'Vinho',
-  '#db2777': 'Rosa',
-  '#c026d3': 'Magenta',
-  '#9333ea': 'Roxo',
-  '#7c3aed': 'Violeta',
-  '#4f46e5': 'Índigo',
-  '#475569': 'Cinza-azulado',
+const COLOR_LABELS: Record<string, Text> = {
+  '#2563eb': ['Blue', 'Azul'],
+  '#0284c7': ['Sky blue', 'Azul-céu'],
+  '#0f766e': ['Teal', 'Petróleo'],
+  '#15803d': ['Green', 'Verde'],
+  '#4d7c0f': ['Olive', 'Verde-oliva'],
+  '#a16207': ['Amber', 'Âmbar'],
+  '#c2410c': ['Burnt orange', 'Laranja queimado'],
+  '#dc2626': ['Red', 'Vermelho'],
+  '#e11d48': ['Crimson', 'Carmim'],
+  '#be123c': ['Wine', 'Vinho'],
+  '#db2777': ['Pink', 'Rosa'],
+  '#c026d3': ['Magenta', 'Magenta'],
+  '#9333ea': ['Purple', 'Roxo'],
+  '#7c3aed': ['Violet', 'Violeta'],
+  '#4f46e5': ['Indigo', 'Índigo'],
+  '#475569': ['Slate', 'Cinza-azulado'],
 };
-const KIND_LABELS: Record<Kind, string> = { read: 'Consultar', create: 'Criar', update: 'Editar', delete: 'Excluir', action: 'Executar ações', send: 'Enviar mensagens' };
-const STATUS: Record<OperatorStatus, { label: string; tone: 'success' | 'neutral' | 'warning' | 'danger' }> = {
-  active: { label: 'Ativo', tone: 'success' },
-  paused: { label: 'Pausado', tone: 'neutral' },
-  proposed: { label: 'Proposto', tone: 'warning' },
-  archived: { label: 'Arquivado', tone: 'neutral' },
+const KIND_LABELS: Record<Kind, Text> = { read: ['Read', 'Consultar'], create: ['Create', 'Criar'], update: ['Edit', 'Editar'], delete: ['Delete', 'Excluir'], action: ['Run actions', 'Executar ações'], send: ['Send messages', 'Enviar mensagens'] };
+const STATUS: Record<OperatorStatus, { label: Text; tone: 'success' | 'neutral' | 'warning' | 'danger' }> = {
+  active: { label: ['Active', 'Ativo'], tone: 'success' },
+  paused: { label: ['Paused', 'Pausado'], tone: 'neutral' },
+  proposed: { label: ['Proposed', 'Proposto'], tone: 'warning' },
+  archived: { label: ['Archived', 'Arquivado'], tone: 'neutral' },
 };
 
 interface Draft {
@@ -119,37 +119,39 @@ const blank = (n: number): Draft => ({
   limits: NO_LIMITS,
 });
 
-const FIELD: Record<'kind' | 'risk' | 'parameters', string> = { kind: 'tipo', risk: 'risco', parameters: 'parâmetros' };
+const FIELD: Record<'kind' | 'risk' | 'parameters', Text> = { kind: ['kind', 'tipo'], risk: ['risk', 'risco'], parameters: ['parameters', 'parâmetros'] };
 
 /** O que mudou nas ações da aplicação na última subida, para revisar regras e operadores. */
 function CatalogNotice({ diff, locale }: { diff: CatalogDiff; locale: string }) {
+  const { tr } = useStudio();
   const lines = [
-    diff.added.length ? `Entraram: ${diff.added.join(', ')}.` : '',
-    diff.removed.length ? `Saíram: ${diff.removed.join(', ')}.` : '',
-    diff.changed.length ? `Mudaram: ${diff.changed.map((c) => `${c.name} (${c.fields.map((f) => FIELD[f]).join(', ')})`).join(', ')}.` : '',
+    diff.added.length ? tr(`Added: ${diff.added.join(', ')}.`, `Entraram: ${diff.added.join(', ')}.`) : '',
+    diff.removed.length ? tr(`Removed: ${diff.removed.join(', ')}.`, `Saíram: ${diff.removed.join(', ')}.`) : '',
+    diff.changed.length ? tr(`Changed: ${diff.changed.map((c) => `${c.name} (${c.fields.map((f) => tr(...FIELD[f])).join(', ')})`).join(', ')}.`, `Mudaram: ${diff.changed.map((c) => `${c.name} (${c.fields.map((f) => tr(...FIELD[f])).join(', ')})`).join(', ')}.`) : '',
   ].filter(Boolean);
   return (
     <Notice>
       <strong>
-        As ações da aplicação mudaram em <time dateTime={diff.at}>{formatDateTime(diff.at, locale)}</time>.
+        {tr('The application\'s actions changed on', 'As ações da aplicação mudaram em')} <time dateTime={diff.at}>{formatDateTime(diff.at, locale)}</time>.
       </strong>{' '}
-      {lines.join(' ')} Confira se as regras e as áreas dos operadores continuam certas.
+      {lines.join(' ')} {tr('Check that the rules and the operators\' areas are still right.', 'Confira se as regras e as áreas dos operadores continuam certas.')}
     </Notice>
   );
 }
 
 function IssueLine({ issue }: { issue: OperatorCatalogIssue }) {
+  const { tr } = useStudio();
   return (
     <p className="dlf-item-meta">
-      <Badge tone="warning">{issue.empty ? 'Sem ações' : 'Ações que sumiram'}</Badge>{' '}
-      {issue.empty ? 'Nenhuma ação combina mais com as áreas.' : `Não existem mais: ${issue.missing.join(', ')}.`}
+      <Badge tone="warning">{issue.empty ? tr('No actions', 'Sem ações') : tr('Missing actions', 'Ações que sumiram')}</Badge>{' '}
+      {issue.empty ? tr('No action matches the areas anymore.', 'Nenhuma ação combina mais com as áreas.') : tr(`No longer exist: ${issue.missing.join(', ')}.`, `Não existem mais: ${issue.missing.join(', ')}.`)}
     </p>
   );
 }
 
 /** A equipe de operadores da empresa: quem é cada um, o que pode fazer e o que nunca faz. */
 export function OperatorsTeam() {
-  const { client, locale } = useStudio();
+  const { client, locale, tr } = useStudio();
   const operators = useResource(() => client.operators(), [client]);
   const capabilities = useResource(() => client.capabilities(), [client]);
   const changes = useResource(() => client.capabilityChanges(), [client]);
@@ -162,6 +164,7 @@ export function OperatorsTeam() {
   const [message, setMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
 
   const tags = useMemo(() => [...new Set((capabilities.data ?? []).flatMap((c) => c.tags))].sort(), [capabilities.data]);
+  const unreviewed = (capabilities.data ?? []).filter((c) => c.reviewed === false);
   const list = operators.data ?? [];
   const proposed = list.filter((o) => o.status === 'proposed');
   const team = list.filter((o) => o.status === 'active' || o.status === 'paused');
@@ -189,31 +192,38 @@ export function OperatorsTeam() {
 
   async function save() {
     if (!draft) return;
-    const ok = await run('form', () => client.saveOperator(fromDraft(draft)), draft.id ? 'Operador salvo. Vale a partir da próxima mensagem.' : 'Operador criado e ativo.');
+    const ok = await run('form', () => client.saveOperator(fromDraft(draft)), draft.id ? tr('Operator saved. It applies from the next message.', 'Operador salvo. Vale a partir da próxima mensagem.') : tr('Operator created and active.', 'Operador criado e ativo.'));
     if (ok) setDraft(null);
   }
 
   return (
     <div className="dlf-stack">
       <Section
-        title="Operadores"
-        description="A equipe de IA da empresa. O operador-chefe conversa e distribui o trabalho; cada operador só usa as ações das áreas dele, e toda ação continua passando pelas regras e aprovações."
+        title={tr('Operators', 'Operadores')}
+        description={tr('The company\'s AI team. The chief operator talks to people and hands out the work; each operator only uses the actions in its own areas, and every action still goes through the rules and approvals.', 'A equipe de IA da empresa. O operador-chefe conversa e distribui o trabalho; cada operador só usa as ações das áreas dele, e toda ação continua passando pelas regras e aprovações.')}
         actions={
           !draft && (
             <Button onClick={() => setDraft(blank(list.length))} disabled={!!saving || operators.loading}>
-              Novo operador
+              {tr('New operator', 'Novo operador')}
             </Button>
           )
         }
       >
         {message && <Notice tone={message.tone}>{message.text}</Notice>}
+        {!!unreviewed.length && (
+          <Notice>
+            <strong>{unreviewed.length === 1 ? tr('1 action has a description written', '1 ação tem descrição escrita') : tr(`${unreviewed.length} actions have descriptions written`, `${unreviewed.length} ações têm descrição escrita`)} {tr('by the AI and not reviewed.', 'pela IA, sem revisão.')}</strong>{' '}
+            {unreviewed.slice(0, 10).map((c) => c.title ?? c.name).join(', ')}
+            {unreviewed.length > 10 ? tr(` and ${unreviewed.length - 10} more`, ` e mais ${unreviewed.length - 10}`) : ''}{tr('. Operators choose what to use from this text: ask your developers to check the capabilities file.', '. Os operadores escolhem o que usar por esse texto: peça ao time de desenvolvimento para conferir o arquivo de capacidades.')}
+          </Notice>
+        )}
         {recent && <CatalogNotice diff={recent} locale={locale} />}
         {operators.error && <Notice tone="error">{operators.error}</Notice>}
         {operators.loading && !operators.data && <Loading />}
 
         {!!proposed.length && (
-          <div className="dlf-stack" aria-label="Propostas">
-            <p className="dlf-label">Propostas do chefe, esperando sua decisão</p>
+          <div className="dlf-stack" aria-label={tr('Proposals', 'Propostas')}>
+            <p className="dlf-label">{tr('Proposals from the chief, waiting for your decision', 'Propostas do chefe, esperando sua decisão')}</p>
             <ul className="dlf-list">
               {proposed.map((op) => (
                 <li key={op.id} className="dlf-item">
@@ -224,19 +234,19 @@ export function OperatorsTeam() {
                         <p className="dlf-item-title">
                           {op.name} <span className="dlf-muted">· {op.role}</span>
                         </p>
-                        {op.reason && <p className="dlf-item-meta">Motivo: {op.reason}</p>}
-                        <p className="dlf-item-meta">Áreas: {areas(op)}</p>
+                        {op.reason && <p className="dlf-item-meta">{tr('Reason:', 'Motivo:')} {op.reason}</p>}
+                        <p className="dlf-item-meta">{tr('Areas:', 'Áreas:')} {areas(op, tr)}</p>
                       </div>
                     </div>
                     <div className="dlf-actions">
                       <Button variant="ghost" disabled={!!saving} onClick={() => setDraft(toDraft(op))}>
-                        Revisar
+                        {tr('Review', 'Revisar')}
                       </Button>
-                      <Button variant="ghost" loading={saving === op.id} disabled={!!saving} onClick={() => setStatus(op, 'archived', `Proposta de ${op.name} recusada.`)}>
-                        Recusar
+                      <Button variant="ghost" loading={saving === op.id} disabled={!!saving} onClick={() => setStatus(op, 'archived', tr(`Proposal for ${op.name} rejected.`, `Proposta de ${op.name} recusada.`))}>
+                        {tr('Reject', 'Recusar')}
                       </Button>
-                      <Button variant="primary" disabled={!!saving} onClick={() => setStatus(op, 'active', `${op.name} entrou na equipe.`)}>
-                        Ativar
+                      <Button variant="primary" disabled={!!saving} onClick={() => setStatus(op, 'active', tr(`${op.name} joined the team.`, `${op.name} entrou na equipe.`))}>
+                        {tr('Activate', 'Ativar')}
                       </Button>
                     </div>
                   </div>
@@ -258,34 +268,34 @@ export function OperatorsTeam() {
                         {op.name} <span className="dlf-muted">· {op.role}</span>
                       </p>
                       <p className="dlf-item-meta">
-                        {op.id === CHIEF ? 'Usa as consultas e distribui o trabalho' : `Áreas: ${areas(op)}`} · atualizado em{' '}
+                        {op.id === CHIEF ? tr('Reads data and hands out the work', 'Usa as consultas e distribui o trabalho') : tr(`Areas: ${areas(op, tr)}`, `Áreas: ${areas(op, tr)}`)} {tr('· updated', '· atualizado em')}{' '}
                         <time dateTime={op.updatedAt}>{formatDateTime(op.updatedAt, locale)}</time>
                       </p>
                       {issues.get(op.id) && <IssueLine issue={issues.get(op.id)!} />}
                     </div>
                   </div>
                   <div className="dlf-actions">
-                    <Badge tone={STATUS[op.status].tone}>{op.id === CHIEF ? 'Chefe' : STATUS[op.status].label}</Badge>
+                    <Badge tone={STATUS[op.status].tone}>{op.id === CHIEF ? tr('Chief', 'Chefe') : tr(...STATUS[op.status].label)}</Badge>
                     <Button variant="ghost" disabled={!!saving} onClick={() => setDraft(toDraft(op))}>
-                      Editar
+                      {tr('Edit', 'Editar')}
                     </Button>
                     {op.id !== CHIEF && (
                       <Button
                         variant="ghost"
                         loading={saving === op.id}
                         disabled={!!saving}
-                        onClick={() => (op.status === 'active' ? setStatus(op, 'paused', `${op.name} pausado.`) : setStatus(op, 'active', `${op.name} voltou ao trabalho.`))}
+                        onClick={() => (op.status === 'active' ? setStatus(op, 'paused', tr(`${op.name} paused.`, `${op.name} pausado.`)) : setStatus(op, 'active', tr(`${op.name} is back to work.`, `${op.name} voltou ao trabalho.`)))}
                       >
-                        {op.status === 'active' ? 'Pausar' : 'Retomar'}
+                        {op.status === 'active' ? tr('Pause', 'Pausar') : tr('Resume', 'Retomar')}
                       </Button>
                     )}
                     {op.id !== CHIEF && (
                       <Button
                         variant="ghost"
                         disabled={!!saving}
-                        onClick={() => window.confirm(`Arquivar ${op.name}? Ele sai da equipe; o histórico fica na auditoria.`) && setStatus(op, 'archived', `${op.name} arquivado.`)}
+                        onClick={() => window.confirm(tr(`Archive ${op.name}? It leaves the team; its history stays in the audit.`, `Arquivar ${op.name}? Ele sai da equipe; o histórico fica na auditoria.`)) && setStatus(op, 'archived', tr(`${op.name} archived.`, `${op.name} arquivado.`))}
                       >
-                        Arquivar
+                        {tr('Archive', 'Arquivar')}
                       </Button>
                     )}
                   </div>
@@ -314,7 +324,7 @@ function formatDuration(ms: number, locale: string) {
 
 /** Desempenho de cada operador: o que fez, quanto foi aprovado ou recusado, erros, tarefas e custo. */
 function OperatorsPerformance() {
-  const { client, locale } = useStudio();
+  const { client, locale, tr } = useStudio();
   const ids = useId();
   const [days, setDays] = useState(30);
   const stats = useResource(() => {
@@ -327,39 +337,39 @@ function OperatorsPerformance() {
   const n = (v: number) => formatNumber(v, locale);
   const rate = (o: OperatorStats) => {
     const decided = o.approved + o.rejected;
-    return decided ? `${Math.round((o.approved / decided) * 100)}% de ${n(decided)}` : '—';
+    return decided ? tr(`${Math.round((o.approved / decided) * 100)}% of ${n(decided)}`, `${Math.round((o.approved / decided) * 100)}% de ${n(decided)}`) : '—';
   };
 
   return (
     <Section
-      title="Desempenho"
-      description="O que cada operador fez no período. Aprovação conta só as ações que pediram alguém; barradas são as que uma regra ou limite impediu."
+      title={tr('Performance', 'Desempenho')}
+      description={tr('What each operator did in the period. Approval only counts actions that needed someone; blocked ones were stopped by a rule or limit.', 'O que cada operador fez no período. Aprovação conta só as ações que pediram alguém; barradas são as que uma regra ou limite impediu.')}
       actions={
-        <Field label="Período" htmlFor={`${ids}-periodo`}>
+        <Field label={tr('Period', 'Período')} htmlFor={`${ids}-periodo`}>
           <select id={`${ids}-periodo`} className="dlf-select" value={days} onChange={(e) => setDays(Number(e.target.value))}>
-            <option value={7}>Últimos 7 dias</option>
-            <option value={30}>Últimos 30 dias</option>
+            <option value={7}>{tr('Last 7 days', 'Últimos 7 dias')}</option>
+            <option value={30}>{tr('Last 30 days', 'Últimos 30 dias')}</option>
           </select>
         </Field>
       }
     >
       {stats.error && <Notice tone="error">{stats.error}</Notice>}
       {stats.loading && !data && <Loading />}
-      {data && quiet && <Empty title="Nenhuma atividade no período">Quando os operadores trabalharem, as ações, tarefas e custos aparecem aqui.</Empty>}
+      {data && quiet && <Empty title={tr('No activity in this period', 'Nenhuma atividade no período')}>{tr('When the operators work, their actions, tasks and costs show up here.', 'Quando os operadores trabalharem, as ações, tarefas e custos aparecem aqui.')}</Empty>}
       {data && !quiet && (
         <div className="dlf-table-wrap">
           <table className="dlf-table">
-            <caption className="dlf-sr-only">Desempenho dos operadores nos últimos {days} dias</caption>
+            <caption className="dlf-sr-only">{tr('Operator performance, last', 'Desempenho dos operadores nos últimos')} {days} {tr('days', 'dias')}</caption>
             <thead>
               <tr>
-                <th scope="col">Operador</th>
-                <th scope="col" className="dlf-num">Ações</th>
-                <th scope="col" className="dlf-num">Aprovação</th>
-                <th scope="col" className="dlf-num">Barradas</th>
-                <th scope="col" className="dlf-num">Erros</th>
-                <th scope="col" className="dlf-num">Tarefas concluídas</th>
-                <th scope="col" className="dlf-num">Tempo médio</th>
-                <th scope="col" className="dlf-num">{data.currency ? 'Custo' : 'Chamadas de IA'}</th>
+                <th scope="col">{tr('Operator', 'Operador')}</th>
+                <th scope="col" className="dlf-num">{tr('Actions', 'Ações')}</th>
+                <th scope="col" className="dlf-num">{tr('Approval', 'Aprovação')}</th>
+                <th scope="col" className="dlf-num">{tr('Blocked', 'Barradas')}</th>
+                <th scope="col" className="dlf-num">{tr('Errors', 'Erros')}</th>
+                <th scope="col" className="dlf-num">{tr('Tasks done', 'Tarefas concluídas')}</th>
+                <th scope="col" className="dlf-num">{tr('Average time', 'Tempo médio')}</th>
+                <th scope="col" className="dlf-num">{data.currency ? tr('Cost', 'Custo') : tr('AI calls', 'Chamadas de IA')}</th>
               </tr>
             </thead>
             <tbody>
@@ -385,9 +395,9 @@ function OperatorsPerformance() {
   );
 }
 
-function areas(op: Operator) {
+function areas(op: Operator, tr: Translate) {
   const all = op.capabilities.flatMap((s) => [...(s.tags ?? []), ...(s.entities ?? []), ...(s.names ?? [])]);
-  return all.length ? all.join(', ') : 'nenhuma ainda';
+  return all.length ? all.join(', ') : tr('none yet', 'nenhuma ainda');
 }
 
 function OperatorForm({
@@ -407,6 +417,7 @@ function OperatorForm({
   onSave: () => void;
   onCancel: () => void;
 }) {
+  const { tr } = useStudio();
   const ids = useId();
   const chief = draft.id === CHIEF;
   const set = (patch: Partial<Draft>) => onChange({ ...draft, ...patch });
@@ -417,7 +428,7 @@ function OperatorForm({
   return (
     <form
       className="dlf-form"
-      aria-label={draft.id ? `Editar ${draft.name}` : 'Novo operador'}
+      aria-label={draft.id ? tr(`Edit ${draft.name}`, `Editar ${draft.name}`) : tr('New operator', 'Novo operador')}
       onSubmit={(e) => {
         e.preventDefault();
         onSave();
@@ -433,47 +444,47 @@ function OperatorForm({
       </div>
 
       <div className="dlf-row">
-        <Field label="Nome" htmlFor={`${ids}-nome`}>
-          <input id={`${ids}-nome`} className="dlf-input" required maxLength={40} autoComplete="off" placeholder="Ex.: Marina…" value={draft.name} onChange={(e) => set({ name: e.target.value })} />
+        <Field label={tr('Name', 'Nome')} htmlFor={`${ids}-nome`}>
+          <input id={`${ids}-nome`} className="dlf-input" required maxLength={40} autoComplete="off" placeholder={tr('E.g. Marina…', 'Ex.: Marina…')} value={draft.name} onChange={(e) => set({ name: e.target.value })} />
         </Field>
-        <Field label="Função" htmlFor={`${ids}-funcao`}>
-          <input id={`${ids}-funcao`} className="dlf-input" required maxLength={60} autoComplete="off" placeholder="Ex.: Atendimento N1…" value={draft.role} onChange={(e) => set({ role: e.target.value })} />
+        <Field label={tr('Role', 'Função')} htmlFor={`${ids}-funcao`}>
+          <input id={`${ids}-funcao`} className="dlf-input" required maxLength={60} autoComplete="off" placeholder={tr('E.g. Tier 1 support…', 'Ex.: Atendimento N1…')} value={draft.role} onChange={(e) => set({ role: e.target.value })} />
         </Field>
       </div>
 
       <fieldset className="dlf-field" style={{ border: 0, padding: 0, margin: 0 }}>
-        <legend className="dlf-label">Formato da cabeça</legend>
+        <legend className="dlf-label">{tr('Head shape', 'Formato da cabeça')}</legend>
         <div className="dlf-inline">
           {HEAD_SHAPES.map((shape) => (
             <label key={shape} className="dlf-choice dlf-pick">
               <input type="radio" name={`${ids}-forma`} checked={draft.avatar.shape === shape} onChange={() => setAvatar({ shape })} />
               <OperatorHead avatar={{ ...draft.avatar, shape }} size={32} animated={false} />
-              <span>{SHAPE_LABELS[shape]}</span>
+              <span>{tr(...SHAPE_LABELS[shape])}</span>
             </label>
           ))}
         </div>
       </fieldset>
 
       <fieldset className="dlf-field" style={{ border: 0, padding: 0, margin: 0 }}>
-        <legend className="dlf-label">Cor</legend>
+        <legend className="dlf-label">{tr('Color', 'Cor')}</legend>
         <div className="dlf-inline">
           {AVATAR_COLORS.map((color) => (
-            <label key={color} className="dlf-choice dlf-pick" title={COLOR_LABELS[color]}>
+            <label key={color} className="dlf-choice dlf-pick" title={tr(...COLOR_LABELS[color]!)}>
               <input type="radio" name={`${ids}-cor`} checked={draft.avatar.color.toLowerCase() === color} onChange={() => setAvatar({ color })} />
               <span aria-hidden="true" style={{ display: 'inline-block', width: 20, height: 20, borderRadius: 6, background: color }} />
-              <span className="dlf-sr-only">{COLOR_LABELS[color]}</span>
+              <span className="dlf-sr-only">{tr(...COLOR_LABELS[color]!)}</span>
             </label>
           ))}
         </div>
       </fieldset>
 
-      <Field label="Quando acionar" htmlFor={`${ids}-descricao`} hint="O chefe lê isto para decidir quem faz o quê.">
+      <Field label={tr('When to call it', 'Quando acionar')} htmlFor={`${ids}-descricao`} hint={tr('The chief reads this to decide who does what.', 'O chefe lê isto para decidir quem faz o quê.')}>
         <input
           id={`${ids}-descricao`}
           className="dlf-input"
           maxLength={300}
           autoComplete="off"
-          placeholder="Ex.: chamados de clientes, segunda via e status de atendimento…"
+          placeholder={tr('E.g. customer tickets, invoice copies and support status…', 'Ex.: chamados de clientes, segunda via e status de atendimento…')}
           value={draft.description}
           onChange={(e) => set({ description: e.target.value })}
         />
@@ -481,18 +492,18 @@ function OperatorForm({
 
       {!chief && (
         <fieldset className="dlf-field" style={{ border: 0, padding: 0, margin: 0 }}>
-          <legend className="dlf-label">Áreas</legend>
+          <legend className="dlf-label">{tr('Areas', 'Áreas')}</legend>
           {draft.advanced ? (
             <Notice>
-              Este operador usa uma seleção avançada de ações ({draft.advanced.length} {draft.advanced.length === 1 ? 'regra' : 'regras'}).{' '}
+              {tr('This operator uses an advanced selection of actions (', 'Este operador usa uma seleção avançada de ações (')}{draft.advanced.length} {draft.advanced.length === 1 ? tr('rule', 'regra') : tr('rules', 'regras')}).{' '}
               <Button variant="ghost" onClick={() => set({ advanced: null })}>
-                Trocar por áreas
+                {tr('Switch to areas', 'Trocar por áreas')}
               </Button>
             </Notice>
           ) : tagsLoading ? (
-            <Loading label="Carregando áreas…" />
+            <Loading label={tr('Loading areas…', 'Carregando áreas…')} />
           ) : !tags.length ? (
-            <Notice>A aplicação ainda não marcou as ações com etiquetas. Peça ao time técnico para etiquetar as rotas.</Notice>
+            <Notice>{tr('The application hasn\'t tagged its actions yet. Ask your developers to tag the routes.', 'A aplicação ainda não marcou as ações com etiquetas. Peça ao time técnico para etiquetar as rotas.')}</Notice>
           ) : (
             <div className="dlf-inline">
               {tags.map((tag) => (
@@ -506,31 +517,31 @@ function OperatorForm({
           {!draft.advanced && (
             <>
               <p className="dlf-label" style={{ marginTop: 12 }}>
-                Pode
+                {tr('Can', 'Pode')}
               </p>
               <div className="dlf-inline">
                 {(Object.keys(KIND_LABELS) as Kind[]).map((kind) => (
                   <label key={kind} className="dlf-choice">
                     <input type="checkbox" checked={draft.kinds.includes(kind)} onChange={() => set({ kinds: toggle(draft.kinds, kind) })} />
-                    <span>{KIND_LABELS[kind]}</span>
+                    <span>{tr(...KIND_LABELS[kind])}</span>
                   </label>
                 ))}
               </div>
-              <p className="dlf-muted">Sem nenhum marcado, pode tudo nas áreas escolhidas. As regras e aprovações da empresa continuam valendo.</p>
+              <p className="dlf-muted">{tr('With none checked, it can do everything in the chosen areas. The company\'s rules and approvals still apply.', 'Sem nenhum marcado, pode tudo nas áreas escolhidas. As regras e aprovações da empresa continuam valendo.')}</p>
             </>
           )}
         </fieldset>
       )}
 
-      <Field label="Jeito de trabalhar" htmlFor={`${ids}-persona`} hint="Tom, prioridades, como responde.">
+      <Field label={tr('Way of working', 'Jeito de trabalhar')} htmlFor={`${ids}-persona`} hint={tr('Tone, priorities, how it answers.', 'Tom, prioridades, como responde.')}>
         <textarea id={`${ids}-persona`} className="dlf-textarea" rows={3} maxLength={2000} value={draft.persona} onChange={(e) => set({ persona: e.target.value })} />
       </Field>
-      <Field label="Nunca faça" htmlFor={`${ids}-restricoes`} hint="Uma restrição por linha.">
+      <Field label={tr('Never do', 'Nunca faça')} htmlFor={`${ids}-restricoes`} hint={tr('One restriction per line.', 'Uma restrição por linha.')}>
         <textarea
           id={`${ids}-restricoes`}
           className="dlf-textarea"
           rows={3}
-          placeholder={'Ex.: Nunca prometa prazo de entrega.\nNunca envie boleto pelo WhatsApp.'}
+          placeholder={tr('E.g. Never promise a delivery date.\nNever send invoices by chat.', 'Ex.: Nunca prometa prazo de entrega.\nNunca envie boleto pelo WhatsApp.')}
           value={draft.restrictions}
           onChange={(e) => set({ restrictions: e.target.value })}
         />
@@ -538,14 +549,14 @@ function OperatorForm({
 
       {!chief && (
         <fieldset className="dlf-field" style={{ border: 0, padding: 0, margin: 0 }}>
-          <legend className="dlf-label">Limites (opcional)</legend>
-          <p className="dlf-muted">Freios para um operador que trabalha sozinho. Em branco, valem só os limites da empresa.</p>
+          <legend className="dlf-label">{tr('Limits (optional)', 'Limites (opcional)')}</legend>
+          <p className="dlf-muted">{tr('Brakes for an operator that works alone. If blank, only the company limits apply.', 'Freios para um operador que trabalha sozinho. Em branco, valem só os limites da empresa.')}</p>
           <div className="dlf-row">
             {(
               [
-                ['actionsPerRun', 'Ações por vez', 'Alterações (não consultas) cada vez que é acionado.', '1'],
-                ['callsPerMinute', 'Chamadas à IA por minuto', 'Somando todas as conversas.', '1'],
-                ['dailyCost', 'Custo máximo em 24 horas', 'Na moeda da tabela de preços.', '0.01'],
+                ['actionsPerRun', tr('Actions per run', 'Ações por vez'), tr('Changes (not reads) each time it is called.', 'Alterações (não consultas) cada vez que é acionado.'), '1'],
+                ['callsPerMinute', tr('AI calls per minute', 'Chamadas à IA por minuto'), tr('Across all conversations.', 'Somando todas as conversas.'), '1'],
+                ['dailyCost', tr('Maximum cost in 24 hours', 'Custo máximo em 24 horas'), tr('In the currency of the price table.', 'Na moeda da tabela de preços.'), '0.01'],
               ] as const
             ).map(([key, label, hint, step]) => (
               <Field key={key} label={label} hint={hint} htmlFor={`${ids}-${key}`}>
@@ -565,13 +576,13 @@ function OperatorForm({
         </fieldset>
       )}
 
-      {noAreas && <Notice>Escolha pelo menos uma área: sem ela o operador não tem nenhuma ação para usar.</Notice>}
+      {noAreas && <Notice>{tr('Choose at least one area: without it the operator has no actions to use.', 'Escolha pelo menos uma área: sem ela o operador não tem nenhuma ação para usar.')}</Notice>}
       <div className="dlf-actions">
         <Button type="submit" variant="primary" loading={saving} disabled={!draft.name.trim() || !draft.role.trim() || noAreas}>
-          {draft.id ? 'Salvar operador' : 'Criar operador'}
+          {draft.id ? tr('Save operator', 'Salvar operador') : tr('Create operator', 'Criar operador')}
         </Button>
         <Button variant="ghost" onClick={onCancel}>
-          Cancelar
+          {tr('Cancel', 'Cancelar')}
         </Button>
       </div>
     </form>

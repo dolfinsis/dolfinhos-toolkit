@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { capabilityInfo, createPod, decide, decideWithTenant, DEFAULT_POLICIES, defineTool, toolRules, type AuditEntry, type PolicyRule } from '../src/index.js';
+import { capabilityInfo, checkPolicy, createPod, decide, decideWithTenant, DEFAULT_POLICIES, defineTool, toolRules, type AuditEntry, type PolicyRule } from '../src/index.js';
 import { collect, scriptedModel } from './helpers.js';
 
 const user = (roles: string[] = ['AGENT']) => ({ actor: { type: 'user' as const, id: 'u1', tenantId: 't1', roles }, channel: 'app' });
@@ -203,5 +203,26 @@ describe('revisão de segurança: empresa só restringe, piso da tool', () => {
     expect(executed).toEqual([]);
     expect(second.events.find((e) => e.type === 'tool.result')).toMatchObject({ output: { denied: true, reason: 'Bloqueado pela empresa.' } });
     expect(audits.map((a) => [a.decision, a.rule])).toEqual([['denied', 'empresa:bloqueio']]);
+  });
+});
+
+describe('checkPolicy', () => {
+  it('responde como a execução: dados, papel, empresa, schema e condição que falha', async () => {
+    const t = tool({ kind: 'update' });
+    const policies: PolicyRule<any>[] = [
+      { id: 'livre', match: { kind: 'update' }, mode: 'auto' },
+      { id: 'alto', whenInput: ({ input }) => (input as { valor: number }).valor > 10, mode: 'ask' },
+      { id: 'visitante', match: { role: 'VISITANTE' }, mode: 'deny', reason: 'Só leitura.' },
+    ];
+    const check = (ctx: any, input?: unknown, extra = {}) => checkPolicy(t, { ctx, policies, ...(input === undefined ? {} : { input }), ...extra });
+    expect(await check(user())).toEqual({ outcome: 'auto', rule: 'livre' });
+    expect(await check(user(), { valor: 5 })).toMatchObject({ outcome: 'auto' });
+    expect(await check(user(), { valor: 50 })).toEqual({ outcome: 'ask', rule: 'alto' });
+    expect(await check(user(), { valor: 'x' })).toMatchObject({ outcome: 'invalid', reason: expect.stringContaining('valor') });
+    // Negada antes de olhar os dados, como na execução.
+    expect(await check(user(['VISITANTE']), { valor: 'x' })).toEqual({ outcome: 'deny', rule: 'visitante', reason: 'Só leitura.' });
+    expect(await check(user(), undefined, { tenantPolicies: [{ mode: 'deny' }] })).toMatchObject({ outcome: 'deny' });
+    const broken = tool({ canExecute: () => { throw new Error('banco fora'); } });
+    expect(await checkPolicy(broken, { ctx: user() })).toEqual({ outcome: 'error', reason: 'banco fora' });
   });
 });

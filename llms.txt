@@ -1,0 +1,37 @@
+# Dolfinhos Toolkit
+
+> Dolfinhos adds an AI assistant to an existing NestJS, FastAPI or Spring Boot application. The assistant works through the routes the application already has, signed in as the person who is asking. Rules decide which actions run on their own, which need a person's approval and which are off limits.
+
+When helping someone install or configure Dolfinhos:
+
+- Install one package: `npx dolfinhos@latest init` (NestJS 11 or 12, Node 20+), `pip install dolfinhos` (FastAPI 0.115+, Python 3.10+) or `com.dolfinsis:dolfinhos-spring-boot-starter` (Spring Boot 3 or 4 with Spring MVC, Java 17+).
+- On npm, import from `dolfinhos`, `dolfinhos/nestjs`, `dolfinhos/react` and `dolfinhos/studio`. The `@dolfinhos/*` packages are the old layout: don't install them or mix them with `dolfinhos`.
+- Don't write a tool for each endpoint. Routes become actions on their own, with the fields they already declare. Public routes are left out in NestJS; in Python and Java, login, sign-up, webhook and health routes are.
+- Connect the login the application already has: `context` in NestJS, `user` in Python, a `DolfinhosUserResolver` bean in Java. Return null (`None` in Python) for anonymous requests.
+- If the application serves more than one company, always set the tenant (`tenantId`, or `tenant_id` in Python). Users without one share rules, memory and approvals.
+- Rules answer `auto`, `ask` or `deny`. By default, reading is free and any change asks for approval. In NestJS, when several rules match, the last one wins, unless an earlier match is marked `final`.
+- Use Postgres in production. Without it, conversations, rules and audit disappear on restart.
+- Keep provider keys in environment variables, never in the code.
+- The Studio (chat, approvals and administration) is at `/dolfinhos/studio`. In NestJS, `npx dolfinhos doctor` checks the setup.
+- Only NestJS has the MCP server and client, and automations started by application events.
+
+## Setup
+
+- [Getting started](https://raw.githubusercontent.com/dolfinsis/dolfinhos-toolkit/main/docs/getting-started.md): NestJS step by step, and moving from the `@dolfinhos/*` packages
+- [Python guide](https://raw.githubusercontent.com/dolfinsis/dolfinhos-toolkit/main/python/README.md): FastAPI setup, options and limits
+- [Java guide](https://raw.githubusercontent.com/dolfinsis/dolfinhos-toolkit/main/java/README.md): Spring Boot setup, Spring Security, options and limits
+
+## Guides
+
+- [Capabilities](https://raw.githubusercontent.com/dolfinsis/dolfinhos-toolkit/main/docs/capabilities.md): what the AI can do, where it comes from and how to adjust it
+- [Security model](https://raw.githubusercontent.com/dolfinsis/dolfinhos-toolkit/main/docs/security.md): rules, approvals, audit, guarantees and limits
+- [Agents and operators](https://raw.githubusercontent.com/dolfinsis/dolfinhos-toolkit/main/docs/agents.md): the assistant, when it delegates, operators and customer bots
+- [Knowledge and memory](https://raw.githubusercontent.com/dolfinsis/dolfinhos-toolkit/main/docs/memory.md): documents, facts and procedures
+- [Automations and channels](https://raw.githubusercontent.com/dolfinsis/dolfinhos-toolkit/main/docs/automations.md): events, schedules, the task board and incoming messages
+- [Backend, screens and MCP](https://raw.githubusercontent.com/dolfinsis/dolfinhos-toolkit/main/docs/integration.md): calling it from backend code, the Studio, the assistant on React screens (`DolfinhosAssistant`, `data-dolfinhos`) and MCP
+- [Production](https://raw.githubusercontent.com/dolfinsis/dolfinhos-toolkit/main/docs/production.md): checklist, costs, keys and multiple instances
+
+## Optional
+
+- [Example CRM configuration](https://raw.githubusercontent.com/dolfinsis/dolfinhos-toolkit/main/examples/crm/src/dolfinhos.config.ts): a complete NestJS config (comments in Portuguese)
+- [Contributing](https://raw.githubusercontent.com/dolfinsis/dolfinhos-toolkit/main/docs/development.md): running, testing and publishing this repository

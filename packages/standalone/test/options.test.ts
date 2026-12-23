@@ -24,17 +24,19 @@ const spec = {
       delete: { operationId: 'cancelarPedido', tags: ['pedidos'], parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }] },
     },
     '/clientes': { get: { operationId: 'listarClientes', tags: ['clientes'] } },
+    '/auth/login': { post: { operationId: 'entrar' } },
   },
 };
 
 const pool = { query: vi.fn(async () => ({ rows: [], rowCount: 0 })) };
 const fakeModuleRef = {} as never;
 
-function token(payload: Record<string, unknown>) {
+function sign(payload: Record<string, unknown>, secret: string) {
   const enc = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
   const head = `${enc({ alg: 'HS256' })}.${enc({ exp: Math.floor(Date.now() / 1000) + 300, ...payload })}`;
-  return `${head}.${createHmac('sha256', SECRET).update(head).digest('base64url')}`;
+  return `${head}.${createHmac('sha256', secret).update(head).digest('base64url')}`;
 }
+const token = (payload: Record<string, unknown>) => sign(payload, SECRET);
 
 describe('configuração pelo ambiente', () => {
   it('junta tudo o que falta numa mensagem só', () => {
@@ -46,6 +48,8 @@ describe('configuração pelo ambiente', () => {
   it('lê os padrões', () => {
     const config = readConfig(env);
     expect(config).toMatchObject({ port: 4000, adminRoles: ['ADMIN', 'GERENTE'], app: { tenantHeader: 'x-tenant-id', readOnly: false }, auth: { kind: 'jwt', claims: { user: 'sub', tenant: 'tenant_id', roles: 'roles' } } });
+    expect(config.auth.claims).not.toHaveProperty('requireTenant');
+    expect(readConfig({ ...env, AUTH_CLAIM_TENANT: 'org' }).auth.claims).toMatchObject({ tenant: 'org', requireTenant: true });
     expect(apiBaseUrl(config, spec)).toBe('http://app:8080/api');
     expect(apiBaseUrl(readConfig({ ...env, APP_BASE_URL: 'https://loja.interna' }), spec)).toBe('https://loja.interna');
   });
@@ -68,6 +72,7 @@ describe('opções do módulo', () => {
     const pod = options.pod!({ capabilities: [], call: (async () => null) as never, moduleRef: fakeModuleRef });
     const ver = pod.catalog.find((t) => t.name === 'verPedido')!;
     expect(pod.catalog.find((t) => t.name === 'cancelarPedido')?.kind).toBe('delete');
+    expect(pod.catalog.some((t) => t.name === 'entrar')).toBe(false);
 
     // O Nest põe em `credentials` o Authorization e o cookie da requisição.
     await ver.execute({ id: '7' }, { ...ctx, credentials: { authorization: 'Bearer da-ana' } }, { toolCallId: 'c1' } as never);
@@ -77,6 +82,23 @@ describe('opções do módulo', () => {
     const service = await options.serviceContext!({ tenantId: 'loja-1', actor: { type: 'service', id: 'agenda' }, channel: 'schedule', moduleRef: fakeModuleRef });
     await ver.execute({ id: '7' }, service, { toolCallId: 'c2' } as never);
     expect(calls[1]!.headers).toMatchObject({ authorization: 'Bearer servico-123', 'x-tenant-id': 'loja-1' });
+  });
+
+  it('embutido noutra aplicação: identidade assinada por ela, sem banco, e chamadas marcadas', async () => {
+    const secret = 'segredo-entre-a-aplicacao-e-o-motor-123';
+    const config = readConfig({ DOLFINHOS_EMBEDDED_SECRET: secret, APP_BASE_URL: 'http://127.0.0.1:8000', APP_SERVICE_TOKEN: 'svc', AI_PROVIDER: 'deepseek', AI_API_KEY: 'k', AI_MODEL: 'm' });
+    expect(config).toMatchObject({ databaseUrl: null, port: 0, auth: { kind: 'embedded' } });
+    const fetchImpl = vi.fn(async () => Response.json({})) as unknown as typeof fetch;
+    const options = standaloneOptions(config, { pool: null, spec, fetch: fetchImpl, warn: () => {} });
+    const claims = { sub: 'ana', tenant_id: 'loja-1', roles: ['ADMIN'], exp: Math.floor(Date.now() / 1000) + 60 };
+    const ctx = await options.context({ headers: { 'x-dolfinhos-identity': sign(claims, secret) } });
+    expect(ctx).toMatchObject({ tenantId: 'loja-1', userId: 'ana' });
+    // O token da própria aplicação, ou uma identidade assinada com outra chave, não entram.
+    expect(await options.context({ headers: { authorization: `Bearer ${sign(claims, secret)}` } })).toBeNull();
+    expect(await options.context({ headers: { 'x-dolfinhos-identity': sign(claims, 'outra-chave-qualquer-com-32-caracteres!') } })).toBeNull();
+    const pod = options.pod!({ capabilities: [], call: (async () => null) as never, moduleRef: fakeModuleRef });
+    await pod.catalog.find((t) => t.name === 'verPedido')!.execute({ id: '7' }, { ...ctx!, credentials: { cookie: 's=1' } }, { toolCallId: 'c' } as never);
+    expect(vi.mocked(fetchImpl).mock.calls[0]![1]!.headers).toMatchObject({ cookie: 's=1', 'x-dolfinhos-call': 'svc' });
   });
 
   it('só leitura e por etiqueta', () => {

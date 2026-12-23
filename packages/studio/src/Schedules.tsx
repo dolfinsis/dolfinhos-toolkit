@@ -1,9 +1,17 @@
 import { useId, useState } from 'react';
-import { useResource, useStudio, type Schedule } from './api.js';
+import { browserLocale, translator, useResource, useStudio, type Schedule, type Text } from './api.js';
 import { Badge, Button, Empty, Field, formatDateTime, Loading, Notice, Section } from './ui.js';
 
 type Frequency = 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'hours' | 'custom';
-const WEEKDAYS = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+const WEEKDAYS: Text[] = [
+  ['Sunday', 'domingo'],
+  ['Monday', 'segunda'],
+  ['Tuesday', 'terça'],
+  ['Wednesday', 'quarta'],
+  ['Thursday', 'quinta'],
+  ['Friday', 'sexta'],
+  ['Saturday', 'sábado'],
+];
 const HOUR_STEPS = [1, 2, 3, 4, 6, 8, 12];
 
 interface When {
@@ -52,24 +60,28 @@ function fromCron(cron: string): When {
   return { ...base, frequency: 'weekly', time, weekday: Number(m[4]) };
 }
 
-/** A agenda em português, para a lista. */
-export function describeCron(cron: string) {
+/** A agenda em uma frase, para a lista. */
+export function describeCron(cron: string, locale = browserLocale()) {
+  const tr = translator(locale);
   const w = fromCron(cron);
   const [hh, mm] = w.time.split(':');
-  const at = `às ${Number(hh)}h${mm === '00' ? '' : mm}`;
+  const at = tr(`at ${w.time}`, `às ${Number(hh)}h${mm === '00' ? '' : mm}`);
   switch (w.frequency) {
     case 'daily':
-      return `Todo dia ${at}`;
+      return tr(`Every day ${at}`, `Todo dia ${at}`);
     case 'weekdays':
-      return `Dias úteis ${at}`;
-    case 'weekly':
-      return `Toda ${WEEKDAYS[w.weekday]}${w.weekday === 0 || w.weekday === 6 ? '' : '-feira'} ${at}`.replace('Toda domingo', 'Todo domingo').replace('Toda sábado', 'Todo sábado');
+      return tr(`Weekdays ${at}`, `Dias úteis ${at}`);
+    case 'weekly': {
+      const [en, pt] = WEEKDAYS[w.weekday]!;
+      const weekend = w.weekday === 0 || w.weekday === 6;
+      return tr(`Every ${en} ${at}`, `${weekend ? 'Todo' : 'Toda'} ${pt}${weekend ? '' : '-feira'} ${at}`);
+    }
     case 'monthly':
-      return `Todo dia ${w.day} do mês ${at}`;
+      return tr(`Day ${w.day} of every month ${at}`, `Todo dia ${w.day} do mês ${at}`);
     case 'hours':
-      return w.hours === 1 ? 'De hora em hora' : `A cada ${w.hours} horas`;
+      return w.hours === 1 ? tr('Every hour', 'De hora em hora') : tr(`Every ${w.hours} hours`, `A cada ${w.hours} horas`);
     default:
-      return `Agenda personalizada (${cron})`;
+      return tr(`Custom schedule (${cron})`, `Agenda personalizada (${cron})`);
   }
 }
 
@@ -98,7 +110,7 @@ interface Draft {
  * Rodam como serviço e com as mesmas regras: o que pede aprovação vai para a caixa.
  */
 export function SchedulesEditor() {
-  const { client, locale } = useStudio();
+  const { client, locale, tr } = useStudio();
   const ids = useId();
   const settings = useResource(() => client.settings(), [client]);
   const upcoming = useResource(() => client.schedules(), [client]);
@@ -147,7 +159,7 @@ export function SchedulesEditor() {
     const ok = await write(
       (list) => (draft.originalId ? list.map((a) => (a.id === draft.originalId ? schedule : a)) : [...list, schedule]),
       'form',
-      draft.originalId ? 'Agenda atualizada.' : 'Agenda criada.',
+      draft.originalId ? tr('Schedule updated.', 'Agenda atualizada.') : tr('Schedule created.', 'Agenda criada.'),
     );
     if (ok) setDraft(null);
   }
@@ -159,15 +171,15 @@ export function SchedulesEditor() {
 
   return (
     <Section
-      title="Agenda"
-      description="Tarefas que o assistente ou um operador faz sozinho, no horário (de Brasília). Seguem as mesmas regras: o que pede aprovação espera na caixa."
+      title={tr('Schedule', 'Agenda')}
+      description={tr('Tasks the assistant or an operator does alone, on time (Brasília time). They follow the same rules: what needs approval waits in Approvals.', 'Tarefas que o assistente ou um operador faz sozinho, no horário (de Brasília). Seguem as mesmas regras: o que pede aprovação espera na caixa.')}
       actions={
         !draft && (
           <Button
             onClick={() => setDraft({ originalId: null, description: '', instruction: '', operator: '', enabled: true, report: false, when: { frequency: 'weekdays', time: '08:00', weekday: 1, day: 1, hours: 2, cron: '0 8 * * 1-5' } })}
             disabled={!!saving}
           >
-            Nova tarefa agendada
+            {tr('New scheduled task', 'Nova tarefa agendada')}
           </Button>
         )
       }
@@ -175,7 +187,7 @@ export function SchedulesEditor() {
       {message && <Notice tone={message.tone}>{message.text}</Notice>}
       {settings.error && <Notice tone="error">{settings.error}</Notice>}
       {settings.loading && !settings.data && <Loading />}
-      {settings.data && !list.length && !draft && <Empty title="Nada agendado">Ex.: todo dia útil às 8h, revisar os chamados parados há mais de 48 horas e avisar os responsáveis.</Empty>}
+      {settings.data && !list.length && !draft && <Empty title={tr('Nothing scheduled', 'Nada agendado')}>{tr('E.g. every weekday at 8:00, review tickets with no activity for more than 48 hours and tell the people in charge.', 'Ex.: todo dia útil às 8h, revisar os chamados parados há mais de 48 horas e avisar os responsáveis.')}</Empty>}
       {!!list.length && (
         <ul className="dlf-list">
           {list.map((a) => {
@@ -186,26 +198,26 @@ export function SchedulesEditor() {
                   <div style={{ minWidth: 0 }}>
                     <p className="dlf-item-title">{a.description ?? a.instruction.slice(0, 80)}</p>
                     <p className="dlf-item-meta">
-                      {describeCron(a.cron)}
+                      {describeCron(a.cron, locale)}
                       {operatorName(a.operator) ? ` · ${operatorName(a.operator)}` : ''}
-                      {a.report ? ' · vira relatório' : ''}
+                      {a.report ? tr(' · saved as a report', ' · vira relatório') : ''}
                       {at && (
                         <>
-                          {' · próxima: '}
+                          {tr(' · next: ', ' · próxima: ')}
                           <time dateTime={at}>{formatDateTime(at, locale)}</time>
                         </>
                       )}
                     </p>
                   </div>
                   <div className="dlf-actions">
-                    {a.enabled === false ? <Badge>Pausada</Badge> : <Badge tone="success">Ativa</Badge>}
+                    {a.enabled === false ? <Badge>{tr('Paused', 'Pausada')}</Badge> : <Badge tone="success">{tr('Active', 'Ativa')}</Badge>}
                     <Button
                       variant="ghost"
                       loading={saving === `toggle:${a.id}`}
                       disabled={!!saving}
-                      onClick={() => write((all) => all.map((x) => (x.id === a.id ? { ...x, enabled: x.enabled === false } : x)), `toggle:${a.id}`, a.enabled === false ? 'Agenda ativada.' : 'Agenda pausada.')}
+                      onClick={() => write((all) => all.map((x) => (x.id === a.id ? { ...x, enabled: x.enabled === false } : x)), `toggle:${a.id}`, a.enabled === false ? tr('Schedule activated.', 'Agenda ativada.') : tr('Schedule paused.', 'Agenda pausada.'))}
                     >
-                      {a.enabled === false ? 'Ativar' : 'Pausar'}
+                      {a.enabled === false ? tr('Activate', 'Ativar') : tr('Pause', 'Pausar')}
                     </Button>
                     <Button
                       variant="ghost"
@@ -223,17 +235,17 @@ export function SchedulesEditor() {
                         })
                       }
                     >
-                      Editar
+                      {tr('Edit', 'Editar')}
                     </Button>
                     <Button
                       variant="ghost"
                       loading={saving === `remove:${a.id}`}
                       disabled={!!saving}
                       onClick={() => {
-                        if (window.confirm(`Excluir a tarefa agendada “${a.description ?? a.id}”?`)) void write((all) => all.filter((x) => x.id !== a.id), `remove:${a.id}`, 'Tarefa agendada excluída.');
+                        if (window.confirm(tr(`Delete the scheduled task “${a.description ?? a.id}”?`, `Excluir a tarefa agendada “${a.description ?? a.id}”?`))) void write((all) => all.filter((x) => x.id !== a.id), `remove:${a.id}`, tr('Scheduled task deleted.', 'Tarefa agendada excluída.'));
                       }}
                     >
-                      Excluir
+                      {tr('Delete', 'Excluir')}
                     </Button>
                   </div>
                 </div>
@@ -246,19 +258,19 @@ export function SchedulesEditor() {
       {draft && w && (
         <form
           className="dlf-form"
-          aria-label={draft.originalId ? 'Editar tarefa agendada' : 'Nova tarefa agendada'}
+          aria-label={draft.originalId ? tr('Edit scheduled task', 'Editar tarefa agendada') : tr('New scheduled task', 'Nova tarefa agendada')}
           onSubmit={(e) => {
             e.preventDefault();
             void submit();
           }}
         >
           <div className="dlf-row">
-            <Field label="Nome" htmlFor={`${ids}-nome`} hint="Para achar na lista.">
-              <input id={`${ids}-nome`} className="dlf-input" maxLength={200} autoComplete="off" placeholder="Ex.: Chamados parados…" value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
+            <Field label={tr('Name', 'Nome')} htmlFor={`${ids}-nome`} hint={tr('To find it in the list.', 'Para achar na lista.')}>
+              <input id={`${ids}-nome`} className="dlf-input" maxLength={200} autoComplete="off" placeholder={tr('E.g. Idle tickets…', 'Ex.: Chamados parados…')} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
             </Field>
-            <Field label="Quem faz" htmlFor={`${ids}-quem`}>
+            <Field label={tr('Who does it', 'Quem faz')} htmlFor={`${ids}-quem`}>
               <select id={`${ids}-quem`} className="dlf-select" value={draft.operator} onChange={(e) => setDraft({ ...draft, operator: e.target.value })}>
-                <option value="">O assistente decide</option>
+                <option value="">{tr('The assistant decides', 'O assistente decide')}</option>
                 {team.map((o) => (
                   <option key={o.id} value={o.id}>
                     {o.name} ({o.role})
@@ -268,55 +280,55 @@ export function SchedulesEditor() {
             </Field>
           </div>
           <div className="dlf-row">
-            <Field label="Quando" htmlFor={`${ids}-freq`}>
+            <Field label={tr('When', 'Quando')} htmlFor={`${ids}-freq`}>
               <select id={`${ids}-freq`} className="dlf-select" value={w.frequency} onChange={(e) => setWhen({ frequency: e.target.value as Frequency })}>
-                <option value="daily">Todo dia</option>
-                <option value="weekdays">Dias úteis (segunda a sexta)</option>
-                <option value="weekly">Uma vez por semana</option>
-                <option value="monthly">Uma vez por mês</option>
-                <option value="hours">A cada algumas horas</option>
-                <option value="custom">Personalizado (cron)</option>
+                <option value="daily">{tr('Every day', 'Todo dia')}</option>
+                <option value="weekdays">{tr('Weekdays (Monday to Friday)', 'Dias úteis (segunda a sexta)')}</option>
+                <option value="weekly">{tr('Once a week', 'Uma vez por semana')}</option>
+                <option value="monthly">{tr('Once a month', 'Uma vez por mês')}</option>
+                <option value="hours">{tr('Every few hours', 'A cada algumas horas')}</option>
+                <option value="custom">{tr('Custom (cron)', 'Personalizado (cron)')}</option>
               </select>
             </Field>
             {w.frequency === 'weekly' && (
-              <Field label="Dia da semana" htmlFor={`${ids}-semana`}>
+              <Field label={tr('Day of the week', 'Dia da semana')} htmlFor={`${ids}-semana`}>
                 <select id={`${ids}-semana`} className="dlf-select" value={w.weekday} onChange={(e) => setWhen({ weekday: Number(e.target.value) })}>
                   {WEEKDAYS.map((d, i) => (
-                    <option key={d} value={i}>
-                      {d}
+                    <option key={d[0]} value={i}>
+                      {tr(...d)}
                     </option>
                   ))}
                 </select>
               </Field>
             )}
             {w.frequency === 'monthly' && (
-              <Field label="Dia do mês" htmlFor={`${ids}-dia`} hint="Meses sem esse dia ficam de fora (ex.: 31).">
+              <Field label={tr('Day of the month', 'Dia do mês')} htmlFor={`${ids}-dia`} hint={tr('Months without that day are skipped (e.g. 31).', 'Meses sem esse dia ficam de fora (ex.: 31).')}>
                 <input id={`${ids}-dia`} className="dlf-input" type="number" min={1} max={31} value={w.day} onChange={(e) => setWhen({ day: Math.min(31, Math.max(1, Number(e.target.value) || 1)) })} />
               </Field>
             )}
             {w.frequency === 'hours' && (
-              <Field label="Intervalo" htmlFor={`${ids}-horas`}>
+              <Field label={tr('Interval', 'Intervalo')} htmlFor={`${ids}-horas`}>
                 <select id={`${ids}-horas`} className="dlf-select" value={w.hours} onChange={(e) => setWhen({ hours: Number(e.target.value) })}>
                   {HOUR_STEPS.map((h) => (
                     <option key={h} value={h}>
-                      {h === 1 ? 'De hora em hora' : `A cada ${h} horas`}
+                      {h === 1 ? tr('Every hour', 'De hora em hora') : tr(`Every ${h} hours`, `A cada ${h} horas`)}
                     </option>
                   ))}
                 </select>
               </Field>
             )}
             {w.frequency !== 'hours' && w.frequency !== 'custom' && (
-              <Field label="Horário" htmlFor={`${ids}-hora`}>
+              <Field label={tr('Time', 'Horário')} htmlFor={`${ids}-hora`}>
                 <input id={`${ids}-hora`} className="dlf-input" type="time" required value={w.time} onChange={(e) => setWhen({ time: e.target.value || '08:00' })} />
               </Field>
             )}
             {w.frequency === 'custom' && (
-              <Field label="Cron" htmlFor={`${ids}-cron`} hint="minuto hora dia mês dia-da-semana. Ex.: 30 9 * * 1,3 (segunda e quarta às 9h30).">
+              <Field label="Cron" htmlFor={`${ids}-cron`} hint={tr('minute hour day month day-of-week. E.g. 30 9 * * 1,3 (Monday and Wednesday at 9:30).', 'minuto hora dia mês dia-da-semana. Ex.: 30 9 * * 1,3 (segunda e quarta às 9h30).')}>
                 <input id={`${ids}-cron`} className="dlf-input" required autoComplete="off" spellCheck={false} value={w.cron} onChange={(e) => setWhen({ cron: e.target.value })} />
               </Field>
             )}
           </div>
-          <Field label="O que fazer" htmlFor={`${ids}-instr`} hint="Escreva como pediria a alguém da equipe, com o critério e o que fazer com o resultado.">
+          <Field label={tr('What to do', 'O que fazer')} htmlFor={`${ids}-instr`} hint={tr('Write it as you would ask someone on the team, with the criteria and what to do with the result.', 'Escreva como pediria a alguém da equipe, com o critério e o que fazer com o resultado.')}>
             <textarea
               id={`${ids}-instr`}
               className="dlf-textarea"
@@ -324,25 +336,25 @@ export function SchedulesEditor() {
               required
               minLength={5}
               maxLength={2000}
-              placeholder="Ex.: Liste os chamados sem resposta há mais de 48 horas e anote em cada um que está atrasado…"
+              placeholder={tr('E.g. List the tickets with no reply for more than 48 hours and add a note to each one saying it is late…', 'Ex.: Liste os chamados sem resposta há mais de 48 horas e anote em cada um que está atrasado…')}
               value={draft.instruction}
               onChange={(e) => setDraft({ ...draft, instruction: e.target.value })}
             />
           </Field>
           <label className="dlf-choice">
             <input type="checkbox" checked={draft.report} onChange={(e) => setDraft({ ...draft, report: e.target.checked })} />
-            <span>Guardar o resultado como relatório (aba Relatórios)</span>
+            <span>{tr('Keep the result as a report (Reports tab)', 'Guardar o resultado como relatório (aba Relatórios)')}</span>
           </label>
           <label className="dlf-choice">
             <input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} />
-            <span>Ativa</span>
+            <span>{tr('Active', 'Ativa')}</span>
           </label>
           <div className="dlf-actions">
             <Button type="submit" variant="primary" loading={saving === 'form'} disabled={draft.instruction.trim().length < 5 || (w.frequency === 'custom' && !w.cron.trim())}>
-              {draft.originalId ? 'Salvar agenda' : 'Criar agenda'}
+              {draft.originalId ? tr('Save schedule', 'Salvar agenda') : tr('Create schedule', 'Criar agenda')}
             </Button>
             <Button variant="ghost" onClick={() => setDraft(null)}>
-              Cancelar
+              {tr('Cancel', 'Cancelar')}
             </Button>
           </div>
         </form>

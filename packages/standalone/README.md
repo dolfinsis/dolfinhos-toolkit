@@ -1,5 +1,7 @@
 # @dolfinhos/standalone
 
+> Parte interna do toolkit: não é publicada sozinha.
+
 O Dolfinhos como servidor separado, para aplicações que não são Node: Java (Spring), .NET, Go, Python, PHP. A aplicação é descrita pelo OpenAPI dela; o Dolfinhos roda ao lado, com Postgres, e oferece o mesmo que a integração com NestJS: chat, operadores, aprovações, regras por empresa, memória, agenda, relatórios, auditoria, uso e avaliações.
 
 ## Como funciona
@@ -19,7 +21,7 @@ cd packages/standalone && docker compose up -d
 
 Ou só a imagem (da raiz do repositório): `docker build -f packages/standalone/Dockerfile -t dolfinhos .`
 
-Sem Docker: `npm i @dolfinhos/standalone` e `npx dolfinhos-server`, com as variáveis no ambiente. As tabelas são criadas ao subir. `GET /health` responde `{ "ok": true }`.
+Sem Docker, no repositório: `pnpm build` e `node packages/standalone/dist/bin.js`, com as variáveis no ambiente. As tabelas são criadas ao subir. `GET /health` responde `{ "ok": true }`.
 
 ## Variáveis
 
@@ -36,13 +38,13 @@ Sem Docker: `npm i @dolfinhos/standalone` e `npx dolfinhos-server`, com as vari�
 | `APP_DESCRIPTION` | Uma frase sobre a aplicação, para o assistente. |
 | `AUTH_JWT_SECRET` / `AUTH_JWKS_URL` / `AUTH_INTROSPECT_URL` | Um deles: como identificar a pessoa. |
 | `AUTH_ISSUER`, `AUTH_AUDIENCE` | Conferidos no JWT, se informados. |
-| `AUTH_CLAIM_USER`, `AUTH_CLAIM_TENANT`, `AUTH_CLAIM_ROLES` | Onde ler cada dado (aceita `realm_access.roles`). Padrões: `sub`, `tenant_id`, `roles`. |
+| `AUTH_CLAIM_USER`, `AUTH_CLAIM_TENANT`, `AUTH_CLAIM_ROLES` | Onde ler cada dado (aceita `realm_access.roles`). Padrões: `sub`, `tenant_id`, `roles`. **Se a aplicação atende várias empresas, informe `AUTH_CLAIM_TENANT`:** com ela, token sem empresa é recusado (401); sem ela, quem chega sem empresa divide regras, memória e aprovações com os outros nessa situação. |
 | `ADMIN_ROLES` | Perfis que administram (regras, operadores, auditoria). Padrão: `ADMIN`. |
 | `CORS_ORIGINS` | Front-ends que chamam o Dolfinhos direto do navegador. |
 | `APP_PUBLIC_URL` | Endereço da aplicação para o botão "Voltar" do Studio. |
 | `STUDIO_ENABLED` | `false` desliga a página `/studio`. Padrão: ligada. |
 | `AI_PROVIDER`, `AI_API_KEY`, `AI_MODEL` | Chave da plataforma (`deepseek`, `anthropic` ou `openai`). |
-| `DOLFINHOS_SECRET` | Criptografa as chaves e os conectores que cada empresa cadastra no Studio (32+ caracteres). Sem ele, a aba Conectores fica vazia. Com ele, WhatsApp e e-mail também respondem às mensagens que chegam, pelo operador de atendimento, que só consulta a base de conhecimento; o endereço para colar no provedor aparece na própria aba. |
+| `DOLFINHOS_SECRET` | Criptografa as chaves de IA que cada empresa cadastra no Studio (32+ caracteres). |
 
 Falta algo obrigatório ou há combinação inválida: o servidor não sobe e lista tudo o que falta de uma vez.
 

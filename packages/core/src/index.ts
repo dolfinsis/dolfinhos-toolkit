@@ -1,11 +1,11 @@
-export { defineTool, HANDOFF_PREFIX, modelInputSchema, toolJsonSchema } from './tool.js';
+export { capabilityDescription, defineTool, HANDOFF_PREFIX, modelInputSchema, pathTarget, toolJsonSchema } from './tool.js';
 export type { CapabilityKind, CapabilityMeta, DolfinhosTool, RiskLevel, ScreenContext, ServerContext, ToolCallMeta, ToolDefinition } from './tool.js';
 export { createPod, handoffToolName, selectCapabilities } from './pod.js';
 export type { AgentConfig, AgentModelSettings, CapabilitySelector, Pod, PodConfig, PromptArgs, Resolvable } from './pod.js';
-export { drainRun, runPod } from './run.js';
+export { drainRun, runPod, sha256 } from './run.js';
 export type { ApprovalDecision, AuditEntry, CoreEvent, RunPodInput, RunResult } from './run.js';
-export { capabilityInfo, decide, decideWithTenant, DEFAULT_POLICIES, matches, stricter, toolRules } from './policy.js';
-export type { Actor, CapabilityInfo, Channel, PolicyDecision, PolicyMatch, PolicyMode, PolicyRule, PolicyRuleData } from './policy.js';
+export { capabilityInfo, checkPolicy, decide, decideWithTenant, DEFAULT_POLICIES, matches, stricter, toolRules } from './policy.js';
+export type { Actor, CapabilityInfo, Channel, PolicyCheck, PolicyDecision, PolicyMatch, PolicyMode, PolicyRule, PolicyRuleData } from './policy.js';
 export { toSessionSnapshot } from './transcript.js';
 export { createInMemoryAdapter, SessionConflictError } from './memory.js';
 export type { MemoryAdapter, PendingApproval, QueuedToolCall, SessionState } from './memory.js';
@@ -55,8 +55,6 @@ export {
 export type { MemoryDeny, MemoryItem, MemoryItemInput, MemoryItemQuery, MemoryItemStore, MemoryKind, MemoryScope, MemoryStatus } from './memory-items.js';
 export { API_KEY_PATTERN, createInMemoryCredentialStore, last4, redactSecrets } from './credentials.js';
 export type { CredentialInfo, CredentialStore } from './credentials.js';
-export { ConnectorOffError, connectorKey, connectorTools, defineConnector, readConnector } from './connectors.js';
-export type { ConnectorDefinition, ConnectorField, ConnectorInbound, ConnectorSetup, ConnectorValues, InboundMessage, InboundRequest } from './connectors.js';
 export { createModelRouter, MissingModelError, ModelConfigError } from './models.js';
 export type { ActiveModels, ModelProviderDef, ModelRouter, ModelRouterConfig } from './models.js';
 export { boardTools, createInMemoryTaskStore, MAX_TASK_NOTES, MAX_TASK_RUNS, TaskConflictError, taskInputSchema, taskView } from './board.js';

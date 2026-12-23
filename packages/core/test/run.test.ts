@@ -170,6 +170,29 @@ describe('runPod', () => {
     expect(second.result.status).toBe('completed');
   });
 
+  it('aprovação vencida ou de capacidade mudada não executa', async () => {
+    const { tool, execute } = ticketTool();
+    const steps = [{ toolCalls: [{ name: 'fechar_ticket', input: { ticketId: 'T-1' } }] }, { text: 'Não deu.' }];
+    const pod = createPod({ name: 'p', entryAgentId: 'a', agents: [{ id: 'a', name: 'A', model: scriptedModel(steps), systemPrompt: 's', tools: [tool] }] });
+    const first = await collect({ pod, ctx, message: 'fecha' });
+    const pending = first.result.pending!;
+    expect(pending.createdAt).toBeTruthy();
+    expect(pending.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+
+    const approve = (p: typeof pod, changed = pending) =>
+      collect({ pod: p, ctx, messages: first.result.messages, pending: changed, approval: { executionId: pending.executionId, approved: true } });
+
+    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    const expired = await approve(createPod({ name: 'p', entryAgentId: 'a', agents: [{ id: 'a', name: 'A', model: scriptedModel([{ text: 'x' }]), systemPrompt: 's', tools: [tool] }] }), { ...pending, createdAt: old });
+    expect(expired.events.find((e) => e.type === 'tool.result')).toMatchObject({ status: 'rejected', output: { rejectedBy: 'system', reason: expect.stringContaining('venceu') } });
+
+    // A rota ganhou um parâmetro obrigatório entre o pedido e a aprovação.
+    const changedTool = defineTool({ ...tool, parameters: z.object({ ticketId: z.string(), motivo: z.string() }) });
+    const changed = await approve(createPod({ name: 'p', entryAgentId: 'a', agents: [{ id: 'a', name: 'A', model: scriptedModel([{ text: 'x' }]), systemPrompt: 's', tools: [changedTool] }] }));
+    expect(changed.events.find((e) => e.type === 'tool.result')).toMatchObject({ status: 'rejected', output: { rejectedBy: 'system', reason: expect.stringContaining('mudou') } });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('rejeita executionId errado', async () => {
     const { tool } = ticketTool();
     const model = scriptedModel([{ toolCalls: [{ name: 'fechar_ticket', input: { ticketId: 'T-1' } }] }]);
@@ -216,6 +239,41 @@ describe('runPod', () => {
     expect(model.doStreamCalls[0]!.tools ?? []).toHaveLength(0);
     // Mesmo que o modelo invente a chamada, ela não roda.
     expect(events.find((e) => e.type === 'tool.result')).toMatchObject({ status: 'error' });
+  });
+
+  it('o modelo lê regras, efeitos e exemplos da capacidade', async () => {
+    const cancelar = defineTool({
+      name: 'cancelar_pedido',
+      description: 'Cancela um pedido.',
+      rules: ['Só antes de faturar.'],
+      effects: ['Devolve o estoque.'],
+      parameters: z.object({}),
+      execute: () => 'ok',
+    });
+    const model = scriptedModel([{ text: 'ok' }]);
+    const pod = createPod({ name: 'p', entryAgentId: 'a', agents: [{ id: 'a', name: 'A', model, systemPrompt: 's', tools: [cancelar] }] });
+    await collect({ pod, ctx, message: 'oi' });
+    const sent = model.doStreamCalls[0]!.tools!.find((t) => t.name === 'cancelar_pedido') as { description?: string };
+    expect(sent.description).toBe('Cancela um pedido.\nRegras:\n- Só antes de faturar.\nEfeitos:\n- Devolve o estoque.');
+  });
+
+  it('ações recebem chave de idempotência estável entre tentativas do mesmo trabalho', async () => {
+    const keys: Array<string | undefined> = [];
+    const criar = defineTool({ name: 'criar', kind: 'create', description: 'c', parameters: z.object({ n: z.number() }), execute: (_i, _c, m) => void keys.push(m.idempotencyKey) });
+    const ler = defineTool({ name: 'ler', kind: 'read', description: 'l', parameters: z.object({}), execute: (_i, _c, m) => void keys.push(m.idempotencyKey) });
+    const steps = () => [{ toolCalls: [{ name: 'criar', input: { n: 1 }, id: 'a' }, { name: 'criar', input: { n: 1 }, id: 'b' }, { name: 'ler', input: {}, id: 'c' }] }, { text: 'ok' }];
+    const attempt = (scope?: string) =>
+      collect({ pod: createPod({ name: 'p', entryAgentId: 'a', agents: [{ id: 'a', name: 'A', model: scriptedModel(steps()), systemPrompt: 's', tools: [criar, ler] }] }), ctx, message: 'vai', policies: [[{ id: 'livre', match: { capability: 'criar' }, mode: 'auto' }]], ...(scope ? { idempotencyScope: scope } : {}) });
+
+    await attempt('job-1');
+    const [first, second, read] = keys.splice(0);
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(second).not.toBe(first); // duas criações iguais de propósito
+    expect(read).toBeUndefined();
+    await attempt('job-1');
+    expect(keys.splice(0).slice(0, 2)).toEqual([first, second]);
+    await attempt();
+    expect(keys[0]).not.toBe(first);
   });
 
   it('para em maxTurns', async () => {

@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from 'react';
+import { useStudio, type Text } from './api.js';
 import { ApprovalsInbox } from './Approvals.js';
 import { AuditLog } from './Audit.js';
 import { AutomationsEditor } from './Automations.js';
 import { TaskBoard } from './Board.js';
 import { BehaviorSettings } from './Behavior.js';
-import { ConnectorsSettings } from './Connectors.js';
 import { ModelSettings } from './Keys.js';
 import { KnowledgeBase } from './Knowledge.js';
 import { MemoryBrowser } from './Memory.js';
@@ -15,21 +15,20 @@ import { TeamMemory } from './TeamMemory.js';
 import { Tabs } from './ui.js';
 import { UsageReport } from './Usage.js';
 
-export type StudioSection = 'approvals' | 'board' | 'reports' | 'operators' | 'behavior' | 'automations' | 'knowledge' | 'memory' | 'usage' | 'connectors' | 'keys' | 'audit';
+export type StudioSection = 'approvals' | 'board' | 'reports' | 'operators' | 'behavior' | 'automations' | 'knowledge' | 'memory' | 'usage' | 'keys' | 'audit';
 
-const LABELS: Record<StudioSection, string> = {
-  approvals: 'Aprovações',
-  board: 'Tarefas',
-  reports: 'Relatórios',
-  operators: 'Operadores',
-  behavior: 'Regras',
-  automations: 'Automações',
-  knowledge: 'Conhecimento',
-  memory: 'Memória',
-  usage: 'Custos',
-  connectors: 'Conectores',
-  keys: 'Modelo de IA',
-  audit: 'Auditoria',
+const LABELS: Record<StudioSection, Text> = {
+  approvals: ['Approvals', 'Aprovações'],
+  board: ['Tasks', 'Tarefas'],
+  reports: ['Reports', 'Relatórios'],
+  operators: ['Operators', 'Operadores'],
+  behavior: ['Rules', 'Regras'],
+  automations: ['Automations', 'Automações'],
+  knowledge: ['Knowledge', 'Conhecimento'],
+  memory: ['Memory', 'Memória'],
+  usage: ['Costs', 'Custos'],
+  keys: ['AI model', 'Modelo de IA'],
+  audit: ['Audit', 'Auditoria'],
 };
 
 export interface DolfinhosStudioProps {
@@ -48,6 +47,7 @@ export interface DolfinhosStudioProps {
 
 /** Todas as telas de administração do Dolfinhos em abas. Use dentro de `<StudioProvider>`. */
 export function DolfinhosStudio({ sections, section, defaultSection, onSectionChange, currency, pendingApprovals, onPendingApprovalsChange }: DolfinhosStudioProps) {
+  const { tr } = useStudio();
   const visible = sections ?? (Object.keys(LABELS) as StudioSection[]);
   const [own, setOwn] = useState<StudioSection>(defaultSection ?? visible[0]!);
   const [pending, setPending] = useState<number | undefined>(pendingApprovals);
@@ -81,7 +81,6 @@ export function DolfinhosStudio({ sections, section, defaultSection, onSectionCh
       </div>
     ),
     usage: () => <UsageReport />,
-    connectors: () => <ConnectorsSettings />,
     keys: () => <ModelSettings />,
     audit: () => <AuditLog />,
   };
@@ -89,10 +88,10 @@ export function DolfinhosStudio({ sections, section, defaultSection, onSectionCh
   return (
     <div className="dlf dlf-studio">
       <Tabs
-        label="Áreas do assistente de IA"
+        label={tr('AI assistant areas', 'Áreas do assistente de IA')}
         value={current}
         onChange={select}
-        tabs={visible.map((id) => ({ id, label: LABELS[id], ...(id === 'approvals' ? { count: pendingApprovals ?? pending ?? 0 } : {}) }))}
+        tabs={visible.map((id) => ({ id, label: tr(...LABELS[id]), ...(id === 'approvals' ? { count: pendingApprovals ?? pending ?? 0 } : {}) }))}
       />
       <div role="tabpanel" id={`dlf-panel-${current}`} aria-labelledby={`dlf-tab-${current}`} tabIndex={0} style={{ outlineOffset: 4 }}>
         {panels[current]()}

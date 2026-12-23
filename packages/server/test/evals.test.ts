@@ -51,3 +51,25 @@ describe('avaliações no servidor', () => {
     expect(await d.evals.run({ evalCase: base, ctx: ana })).toMatchObject({ passed: true });
   });
 });
+
+describe('conferência de regras', () => {
+  it('simula papel, canal e tipo de ator com as regras da empresa, sem executar', async () => {
+    const executed: string[] = [];
+    const update = defineTool({ name: 'atualizar', kind: 'update', description: 'x', parameters: z.object({ id: z.string() }), execute: ({ id }) => (executed.push(id), 1) });
+    const pod = createOrchestrator({ name: 'p', capabilities: [update], model: scriptedModel([]) });
+    const d = createDolfinhos({
+      pod,
+      memory: createInMemoryAdapter(),
+      settings: createInMemorySettingsStore(),
+      policies: [{ match: { role: 'AGENTE' }, mode: 'auto' }, { match: { actorType: 'service' }, mode: 'deny' }, { match: { channel: 'mcp' }, mode: 'deny' }],
+    });
+    const cases = [{ capability: 'atualizar' }, { capability: 'atualizar', role: 'AGENTE', input: { id: '1' } }, { capability: 'atualizar', role: 'AGENTE', actorType: 'service' }, { capability: 'atualizar', role: 'AGENTE', channel: 'mcp' }, { capability: 'sumiu' }];
+    const outcomes = async () => (await d.rules.check({ cases, ctx: ana })).map((r) => r.outcome);
+    expect(await outcomes()).toEqual(['ask', 'auto', 'deny', 'deny', 'missing']);
+    await d.settings.set('t1', { rules: [{ match: { capability: 'atualizar' }, mode: 'deny' }], schedules: [] });
+    expect((await outcomes())[1]).toBe('deny');
+    expect(executed).toEqual([]);
+    // Campo errado (`roles`) é erro, e não um caso que passa sem conferir o papel.
+    await expect(d.rules.check({ cases: [{ capability: 'atualizar', roles: ['AGENTE'] }], ctx: ana })).rejects.toBeInstanceOf(EvalInputError);
+  });
+});
