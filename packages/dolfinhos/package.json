@@ -1,6 +1,6 @@
 {
   "name": "dolfinhos",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Adds an AI assistant to your application: it uses your existing routes, with rules, human approval and an audit log.",
   "license": "MIT",
   "keywords": [

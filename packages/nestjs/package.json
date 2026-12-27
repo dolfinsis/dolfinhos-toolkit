@@ -1,6 +1,6 @@
 {
   "name": "@dolfinhos/nestjs",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Integração do Dolfinhos com NestJS: descobre as rotas da aplicação e as transforma em capacidades da IA.",
   "license": "MIT",

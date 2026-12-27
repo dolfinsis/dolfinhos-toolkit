@@ -122,7 +122,7 @@ The engine comes in the package and starts with your application. The Studio is 
 <dependency>
   <groupId>com.dolfinsis</groupId>
   <artifactId>dolfinhos-spring-boot-starter</artifactId>
-  <version>0.6.0</version>
+  <version>0.7.0</version>
 </dependency>
 ```
 

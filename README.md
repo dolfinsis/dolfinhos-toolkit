@@ -21,7 +21,7 @@ You need an API key from Anthropic, OpenAI or DeepSeek.
 | [Python](#python-fastapi) | FastAPI 0.115+, Python 3.10+ | [Python guide](python/README.md) |
 | [Java](#java-spring-boot) | Spring Boot 3 or 4 with Spring MVC, Java 17+ | [Java guide](java/README.md) |
 
-> The Python and Java packages are ready but not on PyPI or Maven Central yet. The single npm package described here ships with the next release.
+> The Python and Java packages are ready but not on PyPI or Maven Central yet.
 
 ### NestJS
 
@@ -77,7 +77,7 @@ Dolfinhos(app, user=current, provider="anthropic", api_key=os.environ["ANTHROPIC
 <dependency>
   <groupId>com.dolfinsis</groupId>
   <artifactId>dolfinhos-spring-boot-starter</artifactId>
-  <version>0.6.0</version>
+  <version>0.7.0</version>
 </dependency>
 ```
 

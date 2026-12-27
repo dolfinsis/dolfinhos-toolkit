@@ -1,6 +1,6 @@
 {
   "name": "@dolfinhos/connectors",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Conectores do Dolfinhos: ações a partir do OpenAPI e das rotas da aplicação e cliente para servidores MCP.",
   "license": "MIT",

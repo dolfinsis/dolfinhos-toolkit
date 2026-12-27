@@ -4,7 +4,7 @@
 
   <groupId>com.dolfinsis</groupId>
   <artifactId>dolfinhos-spring-boot-starter</artifactId>
-  <version>0.6.0</version>
+  <version>0.7.0</version>
   <name>Dolfinhos Spring Boot Starter</name>
   <description>Adds an AI assistant to Spring Boot applications: it uses your existing routes, with rules, human approval and an audit log.</description>
   <url>https://github.com/dolfinsis/dolfinhos-toolkit</url>

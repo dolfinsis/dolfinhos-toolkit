@@ -1,6 +1,6 @@
 {
   "name": "@dolfinhos/react",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Provider e hooks headless do Dolfinhos para React.",
   "license": "MIT",
