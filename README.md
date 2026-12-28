@@ -21,8 +21,6 @@ You need an API key from Anthropic, OpenAI or DeepSeek.
 | [Python](#python-fastapi) | FastAPI 0.115+, Python 3.10+ | [Python guide](python/README.md) |
 | [Java](#java-spring-boot) | Spring Boot 3 or 4 with Spring MVC, Java 17+ | [Java guide](java/README.md) |
 
-> The Python and Java packages are ready but not on PyPI or Maven Central yet.
-
 ### NestJS
 
 ```bash

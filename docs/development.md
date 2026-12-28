@@ -89,7 +89,7 @@ The first one builds, tests, checks the installation in the three languages and 
 The versions in `python/pyproject.toml` and `java/pom.xml` must match the npm one, and `build:engine` refuses to run if they don't. Update the version in the `pom.xml` snippets of `java/README.md`, `README.md` and `docs/getting-started.md` too. Run `build:engine` before packaging.
 
 - **PyPI:** create the account and a token, then run `uv build` and `uv publish` in `python/`.
-- **Maven Central:** create the account at central.sonatype.com, add the `com.dolfinsis` namespace and put the code the site shows in a TXT record in the DNS of `dolfinsis.com`. You only do this once. With the GPG key published and the token in `settings.xml` (server `central`), run `mvn deploy -Prelease` in `java/`.
+- **Maven Central:** create the account at central.sonatype.com, add the `com.dolfinsis` namespace and put the code the site shows in a TXT record in the DNS of `dolfinsis.com`. You only do this once. With the GPG key published and the token in `settings.xml` (server `central`), run `mvn clean deploy -Prelease` in `java/`, without `-B`, which stops GPG from asking for the password. This only uploads the package: check it under Deployments on the site and click Publish. If it fails with "Could not find a public key", wait until `keyserver.ubuntu.com` answers for the key every time and upload again.
 
 ## Roadmap
 
@@ -101,10 +101,8 @@ Done:
 - schedules, a durable queue, the task board and live notices across instances;
 - usage and costs, analysis queries, reports, OpenTelemetry and evaluations;
 - the Studio, the OpenAPI importer, the MCP client and the MCP server;
-- installation with one command in NestJS, and a single npm package.
-
-Ready, but not published yet:
-
-- the FastAPI package (`pip install dolfinhos`) and the Spring Boot one (`dolfinhos-spring-boot-starter`), with the engine inside.
+- installation with one command in NestJS, and a single npm package;
+- the FastAPI package (`pip install dolfinhos`), with the engine inside;
+- the Spring Boot package (`dolfinhos-spring-boot-starter`, on Maven Central), with the engine inside.
 
 NestJS, Python and Java are the focus. Other languages use the separate server. The original plan for operators is in [proposta-operadores-virtuais.md](proposta-operadores-virtuais.md), in Portuguese.
